@@ -1,0 +1,26 @@
+syntax = "proto3";
+option java_package = "es.unileon.tfg.communications.grpc";
+//import "google/protobuf/empty.proto";
+
+// una secuencia de bytes ordenados, dependiendo las necesidades de la prueba se hará mas grande o mas pequeño
+message VarPackage {
+  bytes data = 1;
+}
+
+message EmptyMsg {
+  // Mensaje vacío para respuestas que no requieren datos
+  //*mucho mas rapido para el desarrollo, errores con la libreria de google
+}
+
+service GrpcTestService{
+  /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor no responde nada*/
+  rpc unidirectionalRPC(VarPackage) returns (EmptyMsg);
+  /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor responde con la misma cadena*/
+  rpc simpleRPC(VarPackage) returns (VarPackage);
+  /*el cliente manda una secuencia de cadenas de longitud arbitraria de bytes y el servidor responde con la misma secuencia*/
+  rpc clientStreamingRPC(stream VarPackage) returns (VarPackage);
+  /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor responde con una secuencia de cadenas*/
+  rpc serverStreamingRPC(VarPackage) returns (stream VarPackage);
+  /*el cliente y el servidor mandan secuencias de cadenas de longitud arbitraria de bytes*/
+  rpc bidirectionalStreamingRPC(stream VarPackage) returns (stream VarPackage);
+}
