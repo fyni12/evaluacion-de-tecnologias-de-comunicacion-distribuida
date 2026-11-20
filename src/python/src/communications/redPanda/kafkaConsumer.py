@@ -1,0 +1,111 @@
+import logging
+import threading
+import uuid
+from typing import Callable, Optional
+
+from confluent_kafka import Consumer, KafkaError
+
+from communications.Strategies import (
+    EndpointConfig,
+    MessageEnvelope,
+    ReceiverStrategy,
+    Topology,
+    Reliability
+)
+
+logger = logging.getLogger(__name__)
+
+
+class KafkaConsumer(ReceiverStrategy):
+    """Implementación de ReceiverStrategy sobre Redpanda / Kafka."""
+
+    def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]):
+        super().__init__(config, on_message)
+        self.consumer: Optional[Consumer] = None
+        self._stop_event = threading.Event()
+        self._poll_thread: Optional[threading.Thread] = None
+
+    def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
+        if topology == Topology.UNICAST:
+            topic = "comms.unicast"
+            group_id = "benchmark-unicast-group"  # Todos los receptores comparten grupo -> 1 mensaje a 1 receptor
+        elif topology == Topology.MULTICAST:
+            group_name = topic_or_group or "default"
+            topic = f"comms.multicast.{group_name}"
+            group_id = f"benchmark-multicast-{group_name}"
+        elif topology == Topology.BROADCAST:
+            topic = "comms.broadcast"
+            group_id = f"benchmark-broadcast-{uuid.uuid4()}"  # Group único -> cada nodo recibe todos los mensajes
+        elif topology == Topology.PUBSUB:
+            if not topic_or_group:
+                raise ValueError("Para Topology.PUBSUB debes indicar el nombre del topic en 'topic_or_group'")
+            topic = topic_or_group
+            group_id = self.config.extra_params.get("group.id", f"benchmark-pubsub-{uuid.uuid4()}")
+        else:
+            raise NotImplementedError(f"Topología no soportada: {topology}")
+
+        conf = {
+            "bootstrap.servers": f"{self.config.host}:{self.config.port}",
+            "group.id": group_id,
+            "auto.offset.reset": "latest",
+            "enable.auto.commit": False,
+            "fetch.message.max.bytes": 16 * 1024 * 1024,
+            "max.partition.fetch.bytes": 16 * 1024 * 1024,
+            "max.poll.interval.ms": 300000,
+        }
+
+        if self.config.use_encryption:
+            conf["security.protocol"] = "SSL"
+            if self.config.ca_path:
+                conf["ssl.ca.location"] = self.config.ca_path
+            if self.config.cert_path:
+                conf["ssl.certificate.location"] = self.config.cert_path
+            if self.config.key_path:
+                conf["ssl.key.location"] = self.config.key_path
+
+        conf.update(self.config.extra_params)
+
+        # 3. Instanciar, suscribir y lanzar el hilo de lectura continua
+        self.consumer = Consumer(conf)
+        self.consumer.subscribe([topic])
+
+        self._stop_event.clear()
+        self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True) #esto es porque pool es un proceso bloqueante
+        self._poll_thread.start()
+        logger.info("KafkaConsumer iniciado | topología=%s | topic='%s' | group_id='%s'", topology.value, topic, group_id)
+
+    def _poll_loop(self) -> None:
+        delivery_mode = self.config.reliable
+
+        while not self._stop_event.is_set() and self.consumer is not None:
+            msg = self.consumer.poll(timeout=0.5)
+            if msg is None:
+                continue
+
+            if msg.error():
+                if msg.error().code() != KafkaError._PARTITION_EOF:
+                    logger.warning("Error en el consumidor de Redpanda: %s", msg.error())
+                continue
+
+            try:
+                envelope = MessageEnvelope.unpack(msg.value())
+
+                if delivery_mode == Reliability.AT_MOST_ONE or delivery_mode==Reliability.YES:
+                    self.consumer.commit(message=msg, asynchronous=False)
+                    self.on_message(envelope)
+                elif delivery_mode == Reliability.AT_LEAST_ONE:
+                    self.on_message(envelope)
+                    self.consumer.commit(message=msg, asynchronous=False)
+                else:  # "none"
+                    self.on_message(envelope)
+
+            except Exception as e:
+                logger.exception("Error procesando mensaje (%s): %s", delivery_mode, e)
+
+    def close(self) -> None:
+        self._stop_event.set()
+        if self._poll_thread is not None and self._poll_thread.is_alive():
+            self._poll_thread.join(timeout=3.0)
+        if self.consumer is not None:
+            self.consumer.close()
+            self.consumer = None
