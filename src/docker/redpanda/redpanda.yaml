@@ -1,0 +1,25 @@
+redpanda:
+  data_directory: /var/lib/redpanda/data
+  node_id: 0
+  seed_servers: []
+  rpc_server:
+    address: 0.0.0.0
+    port: 33145
+  advertised_rpc_api:
+    address: 127.0.0.1
+    port: 33145
+  admin:
+    - address: 0.0.0.0
+      port: 9644
+
+cluster:
+  kafka_batch_max_bytes: 16777216
+  auto_create_topics_enabled: true
+
+rpk:
+  kafka_api:
+    brokers:
+      - 127.0.0.1:9092
+  admin_api:
+    addresses:
+      - 127.0.0.1:9644
