@@ -1,0 +1,35 @@
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Datos persistentes de Redpanda / Kafka / Docker
+data/
+redpanda-data/
+kafka-logs/
+*.log
+
+# Sistemas operativos y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Java / Maven / Gradle
+target/
+.gradle/
+*.jar
+*.class
