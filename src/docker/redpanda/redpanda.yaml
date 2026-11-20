@@ -17,9 +17,6 @@ cluster:
   auto_create_topics_enabled: true
 
 rpk:
-  kafka_api:
-    brokers:
-      - 127.0.0.1:9092
   admin_api:
     addresses:
       - 127.0.0.1:9644

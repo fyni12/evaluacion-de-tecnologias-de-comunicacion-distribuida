@@ -27,15 +27,15 @@ cd docker build -t {nombre imagen} src/docker/{tecnologia}
 luego procedemos a levantarla con parametros de ejecución
 
 ```
-docker run --name {containername} -p {puerto host}:{puerto contenedor} -e KAFKA_PORT="{puerto}" -e ADVERTISED_HOST="{host kafka}" {image}
+docker run --name {containername} -p {puerto host}:{puerto contenedor} -e PORT="{puerto}" -e HOST="{host kafka}" {image}
 ```
 
 
 |variable |descripcion|
 |---------|-----------|
 |mode|modo de ejecució, puede ser sender/receiber|
-|host||
-|port||
+|HOST|hosts que permite la maquina|
+|PORT|puerto en el que se espera que corra la maquina|
 
 
 
