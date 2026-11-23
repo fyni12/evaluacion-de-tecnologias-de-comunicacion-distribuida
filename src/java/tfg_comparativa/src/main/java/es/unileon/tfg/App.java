@@ -38,18 +38,12 @@ public class App {
             logger.info("Lanzando sender gRPC en modo {}", mode);
 
             // try-with-resources garantiza la llamada automática a flush() y close() al terminar
-            try (SenderStrategy sender = new KafkaProducerImpl(config)) {
+            try (SenderStrategy sender = new GRPCClient(config, "SENDER1")) {
                 double sessionSetupMs = sender.start();
                 logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
 
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
-                sender.sendTopic("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8), "comms.unicast");
+                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
+             
                 sender.flush(5.0);
                 logger.info("Mensaje enviado correctamente");
             }
@@ -57,7 +51,7 @@ public class App {
         } else if ("server".equals(role)) {
             logger.info("Lanzando receiver gRPC en el puerto {}", config.getPort());
 
-            ReceiverStrategy receiver = new KafkaConsumerImpl(config, envelope -> {
+            ReceiverStrategy receiver = new GRPCServer(config, envelope -> {
                 Instant now = Instant.now();
                 long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
                 double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;

@@ -1,10 +1,9 @@
 package es.unileon.tfg.communications.grpc;
 
-import java.util.HashMap;
-import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
-import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import com.google.protobuf.ByteString;
 
@@ -18,13 +17,14 @@ import io.grpc.stub.StreamObserver;
 public class GRPCServiceImpl extends GrpcTestServiceGrpc.GrpcTestServiceImplBase {
 
     private static final Logger LOGGER = LogManager.getLogger(GRPCServiceImpl.class.getName());
-    private final Consumer<MessageEnvelope> onMessage;
+    private static final String BROADCAST_TARGET = "ALL";
 
-    private HashMap<String, StreamObserver<VarPackage>> forwardHashMap;
+    private final Consumer<MessageEnvelope> onMessage;
+    private final ConcurrentHashMap<String, StreamObserver<VarPackage>> forwardHashMap;
 
     public GRPCServiceImpl(Consumer<MessageEnvelope> onMessage) {
         this.onMessage = onMessage;
-        this.forwardHashMap=new HashMap<String, StreamObserver<VarPackage>>();
+        this.forwardHashMap = new ConcurrentHashMap<>();
     }
 
     @Override
@@ -48,14 +48,19 @@ public class GRPCServiceImpl extends GrpcTestServiceGrpc.GrpcTestServiceImplBase
 
             @Override
             public void onNext(VarPackage request) {
-                MessageEnvelope envelope = MessageEnvelope.unpack(request.getData().toByteArray());
-                onMessage.accept(envelope);
-                receivedCount++;
+                try {
+                    MessageEnvelope envelope = MessageEnvelope.unpack(request.getData().toByteArray());
+                    onMessage.accept(envelope);
+                    receivedCount++;
+                } catch (Exception e) {
+                    LOGGER.error("Error procesando mensaje en clientStreamingRPC", e);
+                    responseObserver.onError(Status.INTERNAL.withDescription(e.getMessage()).asRuntimeException());
+                }
             }
 
             @Override
             public void onError(Throwable t) {
-                LOGGER.error("Error recibido en stream de cliente: " + t.getMessage());
+                LOGGER.error("Error recibido en stream de cliente: " + t.getMessage(), t);
             }
 
             @Override
@@ -70,9 +75,45 @@ public class GRPCServiceImpl extends GrpcTestServiceGrpc.GrpcTestServiceImplBase
     }
 
     @Override
-    public void suscribe(Test.Suscription request, StreamObserver<Test.VarPackage> responseObserver) {
+    public void subscribe(Test.Suscription request, StreamObserver<Test.VarPackage> responseObserver) {
         String host = request.getId();
         this.forwardHashMap.put(host, responseObserver);
+        LOGGER.info("Cliente suscrito: " + host);
+    }
+
+    private void safeSend(String receiverId, StreamObserver<VarPackage> observer, VarPackage payload) {
+        if (observer == null) {
+            return;
+        }
+        try {
+            synchronized (observer) {
+                observer.onNext(payload);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("No se pudo enviar mensaje a " + receiverId + " (cliente desconectado). Eliminando entrada.");
+            forwardHashMap.remove(receiverId, observer);
+        }
+    }
+
+    private void dispatchMessage(String target, VarPackage payload) {
+        if (BROADCAST_TARGET.equals(target)) {
+            forwardHashMap.forEach((id, observer) -> safeSend(id, observer, payload));
+            return;
+        }
+
+        // Búsqueda directa O(1) para unicast
+        StreamObserver<VarPackage> exactObserver = forwardHashMap.get(target);
+        if (exactObserver != null) {
+            safeSend(target, exactObserver, payload);
+        } else {
+            // Multicast por prefijo de grupo (ej: target="grupoA" envía a "grupoA:nodo1", "grupoA:nodo2")
+            String groupPrefix = target + ":";
+            forwardHashMap.forEach((id, observer) -> {
+                if (id.startsWith(groupPrefix)) {
+                    safeSend(id, observer, payload);
+                }
+            });
+        }
     }
 
     @Override
@@ -80,22 +121,19 @@ public class GRPCServiceImpl extends GrpcTestServiceGrpc.GrpcTestServiceImplBase
         return new StreamObserver<>() {
             @Override
             public void onNext(VarPackageEnvelope envelope) {
-
-                VarPackage payload= envelope.getData();
-                String[] receivers = envelope.getReceiversList().toArray(new String[0]);
-
-                //TODO HACER BROADCAST CON PALABRA CLAVE 
-
-                //TODO REVISAR MUCHO
-
-                for (String receiver : receivers) {
-                    forwardHashMap.get(receiver).onNext(payload);
+                try {
+                    VarPackage payload = envelope.getData();
+                    String target = envelope.getReceiverOrGroup();
+                    dispatchMessage(target, payload);
+                } catch (Exception e) {
+                    LOGGER.error("Error reenviando mensaje en forwardMessage", e);
+                    responseObserver.onError(Status.INTERNAL.withDescription(e.getMessage()).asRuntimeException());
                 }
             }
 
             @Override
             public void onError(Throwable t) {
-                LOGGER.error("Error en stream forwardMessage: " + t.getMessage());
+                LOGGER.error("Error en stream forwardMessage: " + t.getMessage(), t);
             }
 
             @Override

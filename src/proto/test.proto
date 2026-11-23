@@ -9,7 +9,7 @@ message VarPackage {
 
 message VarPackageEnvelope{
   VarPackage data=1;
-  repeated string receivers=2;
+  string receiverOrGroup=2;
 }
 
 message Suscription{
@@ -23,7 +23,7 @@ message EmptyMsg {
 
 service GrpcTestService{
 
-  rpc suscribe(Suscription) returns (stream VarPackage);
+  rpc subscribe(Suscription) returns (stream VarPackage);
   /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor no responde nada*/
   rpc unidirectionalRPC(VarPackage) returns (EmptyMsg);
   /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor responde con la misma cadena*/
