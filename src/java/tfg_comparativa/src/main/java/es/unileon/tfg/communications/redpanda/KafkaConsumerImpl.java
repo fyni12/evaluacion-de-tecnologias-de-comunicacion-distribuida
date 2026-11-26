@@ -41,15 +41,12 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
         String groupId;
 
         switch (topology) {
-            case UNICAST:
-                topic = "comms.unicast";
-                groupId = "benchmark-unicast-group"; // Todos comparten grupo -> 1 mensaje a 1 receptor
-                break;
-
             case MULTICAST:
                 String groupName = (topicOrGroup != null && !topicOrGroup.isEmpty()) ? topicOrGroup : "default";
                 topic = "comms.multicast." + groupName;
-                groupId = "benchmark-multicast-" + groupName;
+                groupId = "benchmark-multicast-" + groupName + "-" + UUID.randomUUID();// le añadimos randomuuid para
+                                                                                       // asegurarnos de que todos los
+                                                                                       // consumers lo reciban
                 break;
 
             case BROADCAST:

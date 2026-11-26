@@ -16,7 +16,6 @@ until rpk cluster health --watch --exit-when-healthy 2>/dev/null; do
 done
 
 echo "Creando topics iniciales..."
-rpk topic create comms.unicast --brokers "127.0.0.1:${PORT}" --partitions 3 --replicas 1 || true
 rpk topic create comms.broadcast --brokers "127.0.0.1:${PORT}" --partitions 1 --replicas 1 || true
 rpk topic create comms.multicast.grupo1 --brokers "127.0.0.1:${PORT}" --partitions 3 --replicas 1 || true
 rpk topic create comms.ttl --brokers "127.0.0.1:${PORT}" -c retention.ms=5000 --partitions 1 --replicas 1 || true
