@@ -27,12 +27,15 @@ import es.unileon.tfg.communications.strategies.enums.Reliability;
 public class KafkaProducerImpl extends SenderStrategy {
 
     private static final Logger LOGGER = LogManager.getLogger(KafkaProducerImpl.class.getName());
+    private final String broadcastTopic = "comms.broadcast";
+    private final String multicastTopic = "comms.multicast.";
 
     private KafkaProducer<String, byte[]> producer;
 
     private Callback callback = new Callback() {
         public void onCompletion(RecordMetadata metadata, Exception e) {
             if (e != null) {
+                // TODO AÑADIR MARCA DE PERDIDA DE MENSAJE
                 LOGGER.warn(String.format("mensaje perdido topic %s| paritition %s \nerror: %s", metadata.topic(),
                         metadata.partition(), e));
             } else {
@@ -49,6 +52,7 @@ public class KafkaProducerImpl extends SenderStrategy {
     @Override
     public Set<Capability> getCapabilities() {
         return Set.of(
+                Capability.BROADCAST,
                 Capability.PUBSUB,
                 Capability.STREAMING,
                 Capability.PERSISTENCE,
@@ -69,9 +73,8 @@ public class KafkaProducerImpl extends SenderStrategy {
         config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         config.put(ProducerConfig.CLIENT_ID_CONFIG, InetAddress.getLocalHost().getHostName());
         config.put(ProducerConfig.MAX_REQUEST_SIZE_CONFIG, 16 * 1024 * 1024);
-        config.put(ProducerConfig.ACKS_CONFIG, (this.config.getReliability()!=Reliability.NONE) ? "all" : "0");
+        config.put(ProducerConfig.ACKS_CONFIG, (this.config.getReliability() != Reliability.NONE) ? "all" : "0");
         config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 5000);
-        
 
         if (this.config.isUseEncryption()) {
             config.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, "SSL");
@@ -96,24 +99,26 @@ public class KafkaProducerImpl extends SenderStrategy {
 
     @Override
     public void sendUnicast(byte[] payload, int priority) throws Exception {
-        // TODO Auto-generated method stub
         throw new UnsupportedOperationException("Unimplemented method 'sendUnicast'");
     }
 
     @Override
     public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        // TODO Auto-generated method stub
-        throw new UnsupportedOperationException("Unimplemented method 'sendMulticast'");
+        this.sendToTopic(payload, this.multicastTopic + group, priority);
     }
 
     @Override
     public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        // TODO Auto-generated method stub
-        throw new UnsupportedOperationException("Unimplemented method 'sendBroadcast'");
+        this.sendToTopic(payload, broadcastTopic, priority);
     }
 
     @Override
     public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
+        this.sendToTopic(payload, topic, priority);
+
+    }
+
+    private void sendToTopic(byte[] payload, String topic, int priority) throws Exception {
         if (this.producer == null)
             throw new IllegalArgumentException("el producer no esta inicializado, llama a start() ");
 
