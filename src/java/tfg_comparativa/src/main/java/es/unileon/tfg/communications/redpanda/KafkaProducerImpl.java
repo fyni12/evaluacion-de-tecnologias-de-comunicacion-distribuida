@@ -93,7 +93,7 @@ public class KafkaProducerImpl extends SenderStrategy {
 
         double duration_ns = System.nanoTime() - start_ns;
         LOGGER.info("producer de Kafka inicializado");
-        return duration_ns / 100_000_000.0; // tiempo en ms
+        return duration_ns / 1_000_000.0; // tiempo real en ms
 
     }
 
