@@ -26,13 +26,11 @@ class KafkaConsumer(ReceiverStrategy):
         self._poll_thread: Optional[threading.Thread] = None
 
     def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
-        if topology == Topology.UNICAST:
-            topic = "comms.unicast"
-            group_id = "benchmark-unicast-group"  # Todos los receptores comparten grupo -> 1 mensaje a 1 receptor
-        elif topology == Topology.MULTICAST:
+       
+        if topology == Topology.MULTICAST:
             group_name = topic_or_group or "default"
             topic = f"comms.multicast.{group_name}"
-            group_id = f"benchmark-multicast-{group_name}"
+            group_id = f"benchmark-multicast-{group_name}-{uuid.uuid4()}"
         elif topology == Topology.BROADCAST:
             topic = "comms.broadcast"
             group_id = f"benchmark-broadcast-{uuid.uuid4()}"  # Group único -> cada nodo recibe todos los mensajes
