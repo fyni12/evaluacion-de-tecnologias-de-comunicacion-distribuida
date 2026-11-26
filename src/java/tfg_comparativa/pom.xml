@@ -77,6 +77,14 @@
         <version>2.24.3</version> <!-- Usa la misma versión que tu log4j-core -->
     </dependency>
 
+    <!--ZMQ-->
+
+    <dependency>
+      <groupId>org.zeromq</groupId>
+      <artifactId>jeromq</artifactId>
+      <version>0.6.0</version>
+    </dependency>
+
 
     
   </dependencies>
