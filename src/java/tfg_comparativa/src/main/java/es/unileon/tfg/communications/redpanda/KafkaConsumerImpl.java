@@ -44,7 +44,9 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
             case MULTICAST:
                 String groupName = (topicOrGroup != null && !topicOrGroup.isEmpty()) ? topicOrGroup : "default";
                 topic = "comms.multicast." + groupName;
-                groupId = "benchmark-multicast-" + groupName;
+                groupId = "benchmark-multicast-" + groupName + "-" + UUID.randomUUID();// le añadimos randomuuid para
+                                                                                       // asegurarnos de que todos los
+                                                                                       // consumers lo reciban
                 break;
 
             case BROADCAST:
