@@ -36,20 +36,17 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
     }
 
     @Override
-    public void start(Topology topology, String topicOrGroup) {
+    public void doStart(Topology topology, String topicOrGroup) {
         String topic;
         String groupId;
 
         switch (topology) {
-            case UNICAST:
-                topic = "comms.unicast";
-                groupId = "benchmark-unicast-group"; // Todos comparten grupo -> 1 mensaje a 1 receptor
-                break;
-
             case MULTICAST:
                 String groupName = (topicOrGroup != null && !topicOrGroup.isEmpty()) ? topicOrGroup : "default";
                 topic = "comms.multicast." + groupName;
-                groupId = "benchmark-multicast-" + groupName;
+                groupId = "benchmark-multicast-" + groupName + "-" + UUID.randomUUID();// le añadimos randomuuid para
+                                                                                       // asegurarnos de que todos los
+                                                                                       // consumers lo reciban
                 break;
 
             case BROADCAST:
@@ -127,6 +124,7 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
 
         LOGGER.info("KafkaConsumer iniciado | topología={} | topic='{}' | group_id='{}'",
                 topology.name(), topic, groupId);
+
     }
 
     private void pollLoop() throws Exception {
@@ -170,7 +168,7 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
     }
 
     @Override
-    public void close() throws Exception {
+    public void doClose() throws Exception {
         stopEvent.set(true);
         if (pollThread != null && pollThread.isAlive()) {
             pollThread.join(3000);

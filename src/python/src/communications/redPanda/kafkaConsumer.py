@@ -25,14 +25,12 @@ class KafkaConsumer(ReceiverStrategy):
         self._stop_event = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
 
-    def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
-        if topology == Topology.UNICAST:
-            topic = "comms.unicast"
-            group_id = "benchmark-unicast-group"  # Todos los receptores comparten grupo -> 1 mensaje a 1 receptor
-        elif topology == Topology.MULTICAST:
+    def _do_start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
+       
+        if topology == Topology.MULTICAST:
             group_name = topic_or_group or "default"
             topic = f"comms.multicast.{group_name}"
-            group_id = f"benchmark-multicast-{group_name}"
+            group_id = f"benchmark-multicast-{group_name}-{uuid.uuid4()}"
         elif topology == Topology.BROADCAST:
             topic = "comms.broadcast"
             group_id = f"benchmark-broadcast-{uuid.uuid4()}"  # Group único -> cada nodo recibe todos los mensajes
@@ -102,7 +100,7 @@ class KafkaConsumer(ReceiverStrategy):
             except Exception as e:
                 logger.exception("Error procesando mensaje (%s): %s", delivery_mode, e)
 
-    def close(self) -> None:
+    def _do_close(self) -> None:
         self._stop_event.set()
         if self._poll_thread is not None and self._poll_thread.is_alive():
             self._poll_thread.join(timeout=3.0)

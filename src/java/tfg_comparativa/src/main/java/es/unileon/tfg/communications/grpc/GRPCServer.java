@@ -20,7 +20,7 @@ import io.grpc.TlsServerCredentials;
 
 public class GRPCServer extends ReceiverStrategy {
 
-    private static final Logger LOGGER =  LogManager.getLogger(GRPCServer.class.getName());
+    private static final Logger LOGGER = LogManager.getLogger(GRPCServer.class.getName());
     private static final int MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024;
 
     private Server server;
@@ -30,7 +30,7 @@ public class GRPCServer extends ReceiverStrategy {
     }
 
     @Override
-    public void start(Topology topology, String topicOrGroup) throws Exception {
+    protected void doStart(Topology topology, String topicOrGroup) throws Exception {
         if (topology != Topology.UNICAST) {
             throw new UnsupportedOperationException("GRPCServerTest solo soporta Topology.UNICAST");
         }
@@ -38,7 +38,7 @@ public class GRPCServer extends ReceiverStrategy {
         ServerCredentials credentials = buildServerCredentials();
         this.server = Grpc.newServerBuilderForPort(config.getPort(), credentials)
                 .maxInboundMessageSize(MAX_MESSAGE_SIZE_BYTES)
-                .addService(new GRPCServiceImpl(this.onMessage)) // <-- Pasa el callback onMessage
+                .addService(new GRPCServiceImpl(this.onMessage))
                 .build()
                 .start();
 
@@ -54,15 +54,16 @@ public class GRPCServer extends ReceiverStrategy {
 
         if (config.getCaPath() != null) {
             tlsBuilder.trustManager(new File(config.getCaPath()))
-                      .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE);
+                    .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE);
         }
         return tlsBuilder.build();
     }
 
     @Override
-    public void close() throws Exception {
+    public void doClose() throws Exception {
         if (server != null && !server.isShutdown()) {
             server.shutdown().awaitTermination(5, TimeUnit.SECONDS);
         }
     }
+
 }

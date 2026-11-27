@@ -24,8 +24,9 @@ MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024
 class GrpcSenderStrategy(SenderStrategy):
     """Implementación de SenderStrategy para gRPC (soporta modo UNARY y STREAM)."""
 
-    def __init__(self, config: EndpointConfig):
+    def __init__(self, config: EndpointConfig, host_name: Optional[str] = None):
         super().__init__(config)
+        self.host_name = host_name
         self.channel: Optional[grpc.Channel] = None
         self.stub: Optional[test_pb2_grpc.GrpcTestServiceStub] = None
 
@@ -34,10 +35,21 @@ class GrpcSenderStrategy(SenderStrategy):
         self._stream_thread: Optional[threading.Thread] = None
         self._stream_lock = threading.Lock()
 
+        # Gestión del stream de reenvío (Multicast / Broadcast)
+        self._forward_queue: Optional[queue.Queue[Optional[test_pb2.VarPackageEnvelope]]] = None
+        self._forward_thread: Optional[threading.Thread] = None
+        self._forward_lock = threading.Lock()
+
+        # Gestión de la suscripción al servidor
+        self._subscribe_call: Optional[grpc.RpcContext] = None
+        self._subscribe_thread: Optional[threading.Thread] = None
+
     @property
     def capabilities(self) -> Set[Capability]:
         return {
             Capability.UNICAST,
+            Capability.MULTICAST,
+            Capability.BROADCAST,
             Capability.STREAMING,
             Capability.NATIVE_ENCRYPTION,
         }
@@ -62,11 +74,36 @@ class GrpcSenderStrategy(SenderStrategy):
 
         self.stub = test_pb2_grpc.GrpcTestServiceStub(self.channel)
 
+        self._subscribe_to_server()
+
         if self.config.mode == TransmissionMode.STREAM:
             self._open_client_stream()
 
         elapsed_ns = time.perf_counter_ns() - start_ns
-        return elapsed_ns / 1_000_000.0  
+        return elapsed_ns / 1_000_000.0
+
+    def _subscribe_to_server(self) -> None:
+        if self.host_name is None:
+            raise ValueError("Por favor introduzca host_name")
+
+        subscription = test_pb2.Suscription(id=self.host_name)
+        call = self.stub.subscribe(subscription)
+        self._subscribe_call = call
+
+        def run_subscribe() -> None:
+            try:
+                for received_packet in call:
+                    logger.debug(
+                        "Paquete recibido por suscripción: %d bytes",
+                        len(received_packet.data),
+                    )
+                logger.info("Stream de suscripción gRPC cerrado por el servidor.")
+            except grpc.RpcError as e:
+                if e.code() != grpc.StatusCode.CANCELLED:
+                    logger.warning("Error en el stream de suscripción gRPC: %s", e.details())
+
+        self._subscribe_thread = threading.Thread(target=run_subscribe, daemon=True)
+        self._subscribe_thread.start()
 
     def _build_channel_credentials(self) -> grpc.ChannelCredentials:
         root_certs = None
@@ -113,6 +150,56 @@ class GrpcSenderStrategy(SenderStrategy):
             self._stream_thread = threading.Thread(target=run_stream, daemon=True)
             self._stream_thread.start()
 
+    def _open_forward_stream(self) -> None:
+        with self._forward_lock:
+            if self._forward_thread is not None and self._forward_thread.is_alive():
+                return
+
+            q: queue.Queue[Optional[test_pb2.VarPackageEnvelope]] = queue.Queue()
+            self._forward_queue = q
+
+            def envelope_iterator():
+                while True:
+                    envelope = q.get()
+                    if envelope is None:
+                        break
+                    yield envelope
+
+            def run_forward():
+                try:
+                    self.stub.forwardMessage(envelope_iterator())
+                except grpc.RpcError as e:
+                    logger.warning("Error en forwardMessage: %s", e.details())
+                finally:
+                    with self._forward_lock:
+                        if self._forward_queue is q:
+                            self._forward_queue = None
+                            self._forward_thread = None
+
+            self._forward_thread = threading.Thread(target=run_forward, daemon=True)
+            self._forward_thread.start()
+
+    def _send_envelope(self, payload: bytes, receiver_or_group: str, priority: int) -> None:
+        if self.stub is None:
+            raise RuntimeError("El sender no está iniciado. Llama a start() primero.")
+
+        packed = self._wrap(payload, priority)
+        packet = test_pb2.VarPackage(data=packed)
+        envelope = test_pb2.VarPackageEnvelope(
+            data=packet,
+            receiver_or_group=receiver_or_group,
+        )
+
+        if (
+            self._forward_queue is None
+            or self._forward_thread is None
+            or not self._forward_thread.is_alive()
+        ):
+            self._open_forward_stream()
+
+        assert self._forward_queue is not None
+        self._forward_queue.put(envelope)
+
     def send_unicast(self, payload: bytes, priority: int = 0) -> None:
         if self.stub is None:
             raise RuntimeError("El sender no está iniciado. Llama a start() primero.")
@@ -132,10 +219,10 @@ class GrpcSenderStrategy(SenderStrategy):
             self._stream_queue.put(packet)
 
     def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
-        raise NotImplementedError("gRPC es punto a punto y no soporta multicast nativo")
+        self._send_envelope(payload, group, priority)
 
     def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
-        raise NotImplementedError("gRPC es punto a punto y no soporta broadcast nativo")
+        self._send_envelope(payload, "ALL", priority)
 
     def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
         raise NotImplementedError("gRPC no soporta pub/sub basado en topics")
@@ -157,6 +244,22 @@ class GrpcSenderStrategy(SenderStrategy):
 
     def close(self) -> None:
         self.flush(timeout=3.0)
+
+        with self._forward_lock:
+            fq = self._forward_queue
+            ft = self._forward_thread
+            self._forward_queue = None
+            self._forward_thread = None
+
+        if fq is not None:
+            fq.put(None)
+        if ft is not None and ft.is_alive():
+            ft.join(timeout=2.0)
+
+        if self._subscribe_call is not None:
+            self._subscribe_call.cancel()
+            self._subscribe_call = None
+
         if self.channel is not None:
             self.channel.close()
             self.channel = None

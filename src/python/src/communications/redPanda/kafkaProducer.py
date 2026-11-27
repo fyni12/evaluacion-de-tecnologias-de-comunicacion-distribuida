@@ -19,6 +19,9 @@ logging.basicConfig(
 class KafkaProducer(SenderStrategy):
 
     '''No se garantiza la entrega de los mensajes, pero es significativamente mas rapido'''
+
+    _broadcastTopic = "comms.broadcast";
+    _multicastTopic = "comms.multicast.";
     
     def __init__(self,config:EndpointConfig):
         super().__init__(config)
@@ -30,6 +33,8 @@ class KafkaProducer(SenderStrategy):
     def capabilities(self) -> Set[Capability]:
         return {
             Capability.PUBSUB,
+            Capability.BROADCAST,
+            Capability.MULTICAST,
             Capability.STREAMING,
             Capability.PERSISTENCE,
             Capability.NATIVE_ENCRYPTION,
@@ -87,16 +92,23 @@ class KafkaProducer(SenderStrategy):
 
     def send_unicast(self, payload, priority = 0):
         raise NotImplementedError("Kafka es pubsub y no soporta unicast nativo")
+    
     def send_multicast(self, payload, group, priority = 0):
-        raise NotImplementedError("Kafka es pubsub y no soporta multicast nativo")
+                self._send_to_topic(payload=payload, topic=self._multicastTopic+group, priority=priority)
+
     def send_broadcast(self, payload, priority = 0):
-        raise NotImplementedError("Kafka es pubsub y no soporta broadcast nativo")
+        self._send_to_topic(payload=payload, topic=self._broadcastTopic, priority=priority)
+
 
     
     def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
+        self._send_to_topic(payload=payload, topic=topic, priority=priority)
+            
+
+    def _send_to_topic(self, payload: bytes, topic: str, priority: int = 0):
         if self.producer is None:
             raise RuntimeError("El productor no está iniciado. Llama a start() primero.")
-
+        
         packet = self._wrap(payload=payload, priority=priority)
 
         try:
@@ -110,8 +122,8 @@ class KafkaProducer(SenderStrategy):
             self.flush(timeout=5.0)
         else:
             self.producer.poll(0)  
-            
 
+    
 
     
 
