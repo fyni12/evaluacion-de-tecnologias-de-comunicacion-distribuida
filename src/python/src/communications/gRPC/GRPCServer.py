@@ -26,7 +26,7 @@ class GRPCSerer(ReceiverStrategy):
         super().__init__(config, on_message)
         self.server: Optional[grpc.Server] = None
 
-    def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
+    def _do_start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
         if topology != Topology.UNICAST:
             raise NotImplementedError("GrpcReceiverStrategy solo soporta Topology.UNICAST")
 
@@ -73,7 +73,7 @@ class GRPCSerer(ReceiverStrategy):
             require_client_auth=require_client_auth,
         )
 
-    def close(self) -> None:
+    def _do_close(self) -> None:
         if self.server is not None:
             self.server.stop(grace=2.0).wait()
             self.server = None
