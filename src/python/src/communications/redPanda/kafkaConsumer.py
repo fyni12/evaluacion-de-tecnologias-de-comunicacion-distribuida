@@ -25,7 +25,7 @@ class KafkaConsumer(ReceiverStrategy):
         self._stop_event = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
 
-    def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
+    def _do_start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
        
         if topology == Topology.MULTICAST:
             group_name = topic_or_group or "default"
@@ -100,7 +100,7 @@ class KafkaConsumer(ReceiverStrategy):
             except Exception as e:
                 logger.exception("Error procesando mensaje (%s): %s", delivery_mode, e)
 
-    def close(self) -> None:
+    def _do_close(self) -> None:
         self._stop_event.set()
         if self._poll_thread is not None and self._poll_thread.is_alive():
             self._poll_thread.join(timeout=3.0)

@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Callable, Optional, Dict, Any, Set
+from typing import Callable, Optional, Dict, Any, Set, final
 import time
 import struct
 
@@ -147,18 +147,46 @@ class SenderStrategy(ABC):
         pass
 
 
-class ReceiverStrategy(ABC):
-    """Interfaz simétrica para el nodo Receiver[cite: 2]"""
 
-    def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]):
+class ReceiverStrategy(ABC):
+    """Interfaz simétrica para el nodo Receiver"""
+
+    def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]) -> None:
         self.config = config
         self.on_message = on_message
+        self._ready: bool = False
 
-    @abstractmethod
+    @final
     def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
-        """Arranca la escucha en el modo indicado."""
-        pass
+        """Arranca la escucha en el modo indicado y marca la estrategia como lista."""
+        self._do_start(topology, topic_or_group)
+        self._ready = True
 
     @abstractmethod
-    def close(self) -> None:
+    def _do_start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
+        """Implementación específica de arranque en cada subclase."""
         pass
+
+    @property
+    def is_ready(self) -> bool:
+        return self._ready
+
+    @final
+    def close(self) -> None:
+        """Cierra recursos y marca la estrategia como no disponible."""
+        try:
+            self._do_close()
+        finally:
+            self._ready = False
+
+    @abstractmethod
+    def _do_close(self) -> None:
+        """Implementación específica de cierre en cada subclase."""
+        pass
+
+    # Bonus: permite usar `with strategy:` como equivalente a AutoCloseable en Java
+    def __enter__(self) -> "ReceiverStrategy":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()

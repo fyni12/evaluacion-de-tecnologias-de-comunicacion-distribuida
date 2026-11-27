@@ -36,7 +36,7 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
     }
 
     @Override
-    public void start(Topology topology, String topicOrGroup) {
+    public void doStart(Topology topology, String topicOrGroup) {
         String topic;
         String groupId;
 
@@ -124,6 +124,7 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
 
         LOGGER.info("KafkaConsumer iniciado | topología={} | topic='{}' | group_id='{}'",
                 topology.name(), topic, groupId);
+
     }
 
     private void pollLoop() throws Exception {
@@ -167,7 +168,7 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
     }
 
     @Override
-    public void close() throws Exception {
+    public void doClose() throws Exception {
         stopEvent.set(true);
         if (pollThread != null && pollThread.isAlive()) {
             pollThread.join(3000);
