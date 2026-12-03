@@ -10,8 +10,6 @@ from communications.Strategies import (
     SenderStrategy,
 )
 
-
-
 from communications.zmq.ZmqSecurityHelper import configureConnectSocket
 
 
