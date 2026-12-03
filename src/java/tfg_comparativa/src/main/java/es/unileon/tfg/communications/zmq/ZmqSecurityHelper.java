@@ -3,6 +3,7 @@ package es.unileon.tfg.communications.zmq;
 import java.nio.charset.StandardCharsets;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import org.zeromq.ZMQ;
+import org.zeromq.ZMQ.Curve.KeyPair;
 import org.zeromq.ZMQ.Socket;
 
 public final class ZmqSecurityHelper {
@@ -39,7 +40,7 @@ public final class ZmqSecurityHelper {
                 .getOrDefault("curveServerPublicKey", DEFAULT_SERVER_PUBLIC_KEY);
 
         // Cada cliente genera su propio par de claves efímero en formato Z85
-        ZMQ.Curve.KeyPair clientKeys = ZMQ.Curve.generateKeyPair();
+        KeyPair clientKeys = ZMQ.Curve.generateKeyPair();
         socket.setCurveServerKey(serverPublicKey.getBytes(StandardCharsets.UTF_8));
         socket.setCurvePublicKey(clientKeys.publicKey.getBytes(StandardCharsets.UTF_8));
         socket.setCurveSecretKey(clientKeys.secretKey.getBytes(StandardCharsets.UTF_8));
