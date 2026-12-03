@@ -1,5 +1,7 @@
 import argparse
-import threading
+import logging
+import signal
+import sys
 import time
 
 from communications.Strategies import (
@@ -7,131 +9,120 @@ from communications.Strategies import (
     MessageEnvelope,
     Topology,
     TransmissionMode,
-    Reliability
 )
-from communications.redPanda.kafkaConsumer import KafkaConsumer
-from communications.redPanda.kafkaProducer import KafkaProducer
+from communications.zmq.ZmqBroker import ZmqBroker
+from communications.zmq.ZmqClient import zmqClient
+from communications.zmq.ZmqReceiver import zmqReceiver
 
-
-def run_consumer(config: EndpointConfig, topology: Topology, topic_or_group: str | None) -> None:
-    recibidos = 0
-    stop_event = threading.Event()
-
-    def on_message(env: MessageEnvelope) -> None:
-        nonlocal recibidos
-        recibidos += 1
-        latencia_ms = (time.time_ns() - env.timestamp_ns) / 1_000_000.0
-        print(
-            f"[CONSUMER #{recibidos:02d}] seq={env.seq_id} | "
-            f"latencia={latencia_ms:.3f} ms | payload='{env.payload.decode('utf-8')}'"
-        )
-
-    consumer = KafkaConsumer(config, on_message=on_message)
-    consumer.start(topology=topology, topic_or_group=topic_or_group)
-    print(f"[CONSUMER] Escuchando en topología={topology.value} (Ctrl+C para detener)...")
-
-    try:
-        while not stop_event.is_set():
-            time.sleep(0.5)
-    except KeyboardInterrupt:
-        print("\n[CONSUMER] Deteniendo...")
-    finally:
-        consumer.close()
-        print(f"[CONSUMER] Cerrado. Total mensajes recibidos: {recibidos}")
-
-
-def run_producer(
-    config: EndpointConfig,
-    count: int,
-    topology: Topology,
-    topic_or_group: str | None,
-) -> None:
-    # Resolvemos el topic de destino exactamente igual que en KafkaConsumer.start()
-    if topology == Topology.UNICAST:
-        topic = "comms.unicast"
-    elif topology == Topology.BROADCAST:
-        topic = "comms.broadcast"
-    elif topology == Topology.MULTICAST:
-        topic = f"comms.multicast.{topic_or_group or 'grupo1'}"
-    elif topology == Topology.PUBSUB:
-        topic = topic_or_group or "comms.ttl"
-    else:
-        raise ValueError(f"Topología no soportada: {topology}")
-
-    producer = KafkaProducer(config)
-    handshake_ms = producer.start()
-    print(f"[PRODUCER] Conectado en {handshake_ms:.3f} ms. Enviando {count} mensajes a '{topic}'...")
-
-    start_ns = time.perf_counter_ns()
-    for i in range(1, count + 1):
-        mensaje = f"Hola mundo #{i}".encode("utf-8")
-        producer.send_topic(payload=mensaje, topic=topic)
-
-    producer.flush(timeout=10.0)
-    total_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
-
-    producer.close()
-    print(f"[PRODUCER] {count} mensajes enviados y confirmados en {total_ms:.3f} ms.")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Prueba local de Redpanda KafkaProducer / KafkaConsumer")
+    parser = argparse.ArgumentParser(
+        description="Prueba local de ZmqBroker / zmqReceiver / zmqClient"
+    )
     parser.add_argument(
         "role",
-        choices=["producer", "consumer"],
-        help="Rol a ejecutar: 'producer' o 'consumer'",
-    )
-    parser.add_argument("--host", default="localhost", help="Host del broker (default: localhost)")
-    parser.add_argument("--port", type=int, default=9092, help="Puerto del broker (default: 9092)")
-    parser.add_argument(
-        "--delivery",
-        choices=["none", "at_most_once", "at_least_once"],
-        default="at_least_once",
-        help="Garantía de entrega (default: at_least_once)",
+        choices=["broker", "server", "client"],
+        help="Rol a ejecutar: 'broker', 'server' o 'client'",
     )
     parser.add_argument(
-        "--topology",
-        choices=["unicast", "broadcast", "multicast", "pubsub"],
-        default="unicast",
-        help="Topología de comunicación (default: unicast)",
-    )
-    parser.add_argument(
-        "--target",
-        default="comms.ttl",
-        help="Grupo para multicast (ej. 'grupo1') o topic para pubsub (default: 'comms.ttl')",
-    )
-    parser.add_argument(
-        "--count",
-        type=int,
-        default=30,
-        help="Número de mensajes a enviar si role=producer (default: 30)",
+        "mode",
+        nargs="?",
+        choices=["unary", "stream"],
+        default="stream",
+        help="Modo de transmisión (default: stream)",
     )
 
     args = parser.parse_args()
+    role = args.role.lower()
+    mode = TransmissionMode.UNARY if args.mode.lower() == "unary" else TransmissionMode.STREAM
 
-    match args.delivery:
-        case "none":
-            reliable=Reliability.NONE
-        case "at_least_one":
-            reliable=Reliability.AT_MOST_ONE
-        case _:
-            reliable=Reliability.AT_LEAST_ONE
+    # Puerto base 5555 (front: 5555..5558, back: 5565..5568) en local
+    config = EndpointConfig(host="127.0.0.1", port=5555, mode=mode)
+    # Si quieres probar con CurveZMQ descomenta:
+    # config.use_encryption = True
 
+    if role == "broker":
+        logger.info("Lanzando ZmqBroker en el puerto base %d", config.port)
+        broker = ZmqBroker(config)
 
+        def handle_shutdown(signum, frame) -> None:
+            logger.info("Deteniendo ZmqBroker...")
+            broker.close()
 
-    config = EndpointConfig(
-        host=args.host,
-        port=args.port,
-        mode=TransmissionMode.STREAM,
-        reliable=reliable,
-    )
+        signal.signal(signal.SIGINT, handle_shutdown)
+        signal.signal(signal.SIGTERM, handle_shutdown)
 
-    topology = Topology(args.topology)
+        try:
+            # Bloquea el hilo principal hasta Ctrl+C o SIGTERM
+            broker.start()
+        except KeyboardInterrupt:
+            logger.info("Deteniendo ZmqBroker...")
+        finally:
+            broker.close()
 
-    if args.role == "consumer":
-        run_consumer(config, topology=topology, topic_or_group=args.target)
+    elif role == "server":
+        target_id = "receiver-1"
+        config.extra_params = {"targetId": target_id}
+        logger.info(
+            "Lanzando ZmqReceiver '%s' conectando a %s:%d",
+            target_id,
+            config.host,
+            config.port,
+        )
+
+        def on_message(envelope: MessageEnvelope) -> None:
+            latency_ms = (time.time_ns() - envelope.timestamp_ns) / 1_000_000.0
+            contenido = envelope.payload.decode("utf-8")
+            logger.info(
+                "Recibido [seq=%d] | Latencia E2E=%.3f ms | Payload='%s'",
+                envelope.seq_id,
+                latency_ms,
+                contenido,
+            )
+
+        receiver = zmqReceiver(config, on_message)
+
+        def handle_shutdown(signum, frame) -> None:
+            logger.info("Deteniendo ZmqReceiver...")
+            receiver.close()
+
+        signal.signal(signal.SIGINT, handle_shutdown)
+        signal.signal(signal.SIGTERM, handle_shutdown)
+
+        try:
+            # Como zmqReceiver._do_start() entra directamente en loop(), este hilo queda bloqueado aquí
+            receiver.start(Topology.UNICAST)
+        except KeyboardInterrupt:
+            logger.info("Deteniendo ZmqReceiver...")
+        finally:
+            receiver.close()
+
+    elif role == "client":
+        target_id = "receiver-1"
+        config.extra_params = {"targetId": target_id}
+        logger.info("Lanzando ZmqClient en modo %s hacia '%s'", mode, target_id)
+
+        sender = zmqClient(config)
+        try:
+            session_setup_ms = sender.start()
+            logger.info("Sesión establecida en %.3f ms", session_setup_ms)
+
+            sender.send_unicast("hola buenas esto es una prueba".encode("utf-8"))
+
+            sender.flush(5.0)
+            logger.info("Mensaje enviado correctamente")
+        finally:
+            sender.close()
+
     else:
-        run_producer(config, count=args.count, topology=topology, topic_or_group=args.target)
+        logger.error("Rol desconocido '%s'. Usa 'broker', 'server' o 'client'.", role)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
