@@ -1,5 +1,5 @@
 import zmq
-from Strategies import EndpointConfig
+from communications.Strategies import EndpointConfig
 
 
 DEFAULT_SERVER_PUBLIC_KEY = r"<@!4x[d84-Vcnf/&YqZ7{TrH8]6Bu=6[%^uw6>/F"

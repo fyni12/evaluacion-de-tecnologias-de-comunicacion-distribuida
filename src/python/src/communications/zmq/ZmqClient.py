@@ -3,9 +3,8 @@ import time
 from typing import Optional, Set
 import zmq
 
-from Strategies import EndpointConfig, SenderStrategy, Capability
-from communications.Strategies import MessageEnvelope  # Ajusta este import a tu ruta real
-from ZmqSecurityHelper import configureConnectSocket  # Ajusta este import a tu ruta real
+from communications.Strategies import EndpointConfig, MessageEnvelope, SenderStrategy, Capability
+from communications.zmq.ZmqSecurityHelper import configureConnectSocket
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +86,7 @@ class zmqClient(SenderStrategy):
         if targetId is None:
             targetId = self.config.extra_params.get("targetId") or "receiver-1"
 
-        packed = self.wrap(payload, priority)
+        packed = self._wrap(payload, priority)
         current_seq = MessageEnvelope.unpack(packed).seq_id
         retries_left = RETRIES
 
