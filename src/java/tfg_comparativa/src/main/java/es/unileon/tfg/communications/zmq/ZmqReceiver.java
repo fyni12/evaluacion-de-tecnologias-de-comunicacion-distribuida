@@ -87,9 +87,8 @@ public class ZmqReceiver extends ReceiverStrategy {
     }
 
     private void configureReceiverSocket(Socket socket) {
-        if (this.config.isUseEncryption()) {
-            ZmqSecurityHelper.configureConnectSocket(socket, this.config);
-        }
+        ZmqSecurityHelper.configureConnectSocket(socket, this.config);
+
         socket.setTCPKeepAlive(1);
         socket.setTCPKeepAliveIdle(10);
         socket.setTCPKeepAliveInterval(3);

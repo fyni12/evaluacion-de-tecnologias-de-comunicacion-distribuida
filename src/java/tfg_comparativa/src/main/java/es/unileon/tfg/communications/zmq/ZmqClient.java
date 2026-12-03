@@ -91,9 +91,8 @@ public class ZmqClient extends SenderStrategy {
     }
 
     private void configureClientSocket(Socket socket) {
-        if (this.config.isUseEncryption()) {
-            ZmqSecurityHelper.configureConnectSocket(socket, this.config);
-        }
+        ZmqSecurityHelper.configureConnectSocket(socket, this.config);
+
         socket.setTCPKeepAlive(1);
         socket.setTCPKeepAliveIdle(10);
         socket.setTCPKeepAliveInterval(3);
@@ -130,9 +129,11 @@ public class ZmqClient extends SenderStrategy {
                 if ("ERR:UNREACHABLE".equals(reply)) {
                     if (--retriesLeft == 0) {
                         LOGGER.warn("E: target '{}' unreachable after {} retries, abandoning", targetId, RETRIES);
-                        throw new TimeoutException("Target '" + targetId + "' unreachable after " + RETRIES + " retries");
+                        throw new TimeoutException(
+                                "Target '" + targetId + "' unreachable after " + RETRIES + " retries");
                     }
-                    LOGGER.warn("W: target '{}' unreachable, waiting 200ms and retrying ({} left)", targetId, retriesLeft);
+                    LOGGER.warn("W: target '{}' unreachable, waiting 200ms and retrying ({} left)", targetId,
+                            retriesLeft);
                     Thread.sleep(200);
                     recreateAndResend(targetId, packed);
                     continue;

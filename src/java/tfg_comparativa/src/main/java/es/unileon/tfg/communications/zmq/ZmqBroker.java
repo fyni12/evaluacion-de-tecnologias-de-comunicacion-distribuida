@@ -227,9 +227,8 @@ public class ZmqBroker implements AutoCloseable {
     }
 
     private void bindSocket(Socket socket, int port) {
-        if (this.config.isUseEncryption()) {
-            ZmqSecurityHelper.configureBindSocket(socket, this.config);
-        }
+        ZmqSecurityHelper.configureBindSocket(socket, this.config);
+        
         socket.setTCPKeepAlive(1);
         socket.setTCPKeepAliveIdle(10);
         socket.setTCPKeepAliveInterval(3);
