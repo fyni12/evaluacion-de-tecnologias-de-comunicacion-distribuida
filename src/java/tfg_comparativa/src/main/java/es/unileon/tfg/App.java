@@ -6,15 +6,12 @@ import java.time.Instant;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import es.unileon.tfg.communications.grpc.GRPCClient;
-import es.unileon.tfg.communications.grpc.GRPCServer;
-import es.unileon.tfg.communications.redpanda.KafkaConsumerImpl;
-import es.unileon.tfg.communications.redpanda.KafkaProducerImpl;
+import es.unileon.tfg.communications.rabbitmq.RabbitMQPublisher;
+import es.unileon.tfg.communications.rabbitmq.RabbitMQReceiver;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Topology;
-import es.unileon.tfg.communications.strategies.enums.TransmissionMode;
 
 
 public class App {
@@ -22,36 +19,32 @@ public class App {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            logger.error("Uso: java -jar app.jar <client|server> [unary|stream]");
+            logger.error("Uso: java -jar app.jar <publisher|subscriber>");
             System.exit(1);
         }
 
         String role = args[0].toLowerCase();
-        TransmissionMode mode = (args.length > 1 && args[1].equalsIgnoreCase("unary"))
-                ? TransmissionMode.UNARY
-                : TransmissionMode.STREAM;
+        EndpointConfig config = new EndpointConfig("localhost", 5672);
 
-        EndpointConfig config = new EndpointConfig("localhost", 9092);
-        config.setMode(mode);
+        if ("client".equals(role) || "publisher".equals(role)) {
+            logger.info("Lanzando publisher RabbitMQ hacia {}:{}", config.getHost(), config.getPort());
 
-        if ("client".equals(role)) {
-            logger.info("Lanzando sender gRPC en modo {}", mode);
-
-            // try-with-resources garantiza la llamada automática a flush() y close() al terminar
-            try (SenderStrategy sender = new GRPCClient(config, "SENDER1")) {
+            // try-with-resources garantiza la llamada automática a close() al terminar
+            try (SenderStrategy sender = new RabbitMQPublisher(config)) {
                 double sessionSetupMs = sender.start();
                 logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
 
                 sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
-             
+                sender.sendBroadcast("mensaje broadcast de prueba".getBytes(StandardCharsets.UTF_8));
+
                 sender.flush(5.0);
-                logger.info("Mensaje enviado correctamente");
+                logger.info("Mensajes enviados correctamente");
             }
 
-        } else if ("server".equals(role)) {
-            logger.info("Lanzando receiver gRPC en el puerto {}", config.getPort());
+        } else if ("server".equals(role) || "subscriber".equals(role)) {
+            logger.info("Lanzando subscriber RabbitMQ en {}:{}", config.getHost(), config.getPort());
 
-            ReceiverStrategy receiver = new GRPCServer(config, envelope -> {
+            ReceiverStrategy receiver = new RabbitMQReceiver(config, envelope -> {
                 Instant now = Instant.now();
                 long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
                 double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;
@@ -63,13 +56,13 @@ public class App {
                         contenido);
             });
 
-            // Cierre ordenado cuando Docker Swarm detenga el contenedor (SIGTERM)
+            // Cierre ordenado cuando Docker Swarm o Ctrl+C detenga el proceso (SIGTERM)
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {
-                    logger.info("Deteniendo receiver gRPC...");
+                    logger.info("Deteniendo subscriber RabbitMQ...");
                     receiver.close();
                 } catch (Exception e) {
-                    logger.error("Error cerrando el receiver", e);
+                    logger.error("Error cerrando el subscriber", e);
                 }
             }));
 
@@ -77,7 +70,7 @@ public class App {
             Thread.currentThread().join();
 
         } else {
-            logger.error("Rol desconocido '{}'. Usa 'client' o 'server'.", role);
+            logger.error("Rol desconocido '{}'. Usa 'publisher' (o 'client') o 'subscriber' (o 'server').", role);
             System.exit(1);
         }
     }
