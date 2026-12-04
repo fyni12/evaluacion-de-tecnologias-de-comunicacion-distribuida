@@ -11,7 +11,7 @@ public abstract class ReceiverStrategy implements AutoCloseable {
     protected final Consumer<MessageEnvelope> onMessage;
     protected boolean ready=false;
 
-    protected ReceiverStrategy(EndpointConfig config, Consumer<MessageEnvelope> onMessage) {
+    public ReceiverStrategy(EndpointConfig config, Consumer<MessageEnvelope> onMessage) {
         this.config = config;
         this.onMessage = onMessage;
     }

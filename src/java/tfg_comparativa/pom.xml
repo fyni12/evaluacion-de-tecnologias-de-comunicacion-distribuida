@@ -77,7 +77,12 @@
         <version>2.24.3</version> <!-- Usa la misma versión que tu log4j-core -->
     </dependency>
 
-
+    <!--RabbitMQ AMQP 1.0-->
+    <dependency>
+        <groupId>com.rabbitmq.client</groupId>
+        <artifactId>amqp-client</artifactId>
+        <version>1.7.0</version>
+    </dependency>
     
   </dependencies>
 
