@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from typing import Optional
 import zmq
@@ -22,10 +23,12 @@ BACKEND_PORT_OFFSET = 10
 POLL_TIMEOUT_MS = 250    
 
 class ZmqBroker:
-    running=False
-
     def __init__(self, config:EndpointConfig) -> None:
         self.config=config
+        self.running: bool = False
+        self._stopped_event = threading.Event()
+        self._stopped_event.set()
+        self._loop_thread: Optional[threading.Thread] = None
 
         self.context:Optional[zmq.Context]=None
 
@@ -44,12 +47,16 @@ class ZmqBroker:
     def start(self):
         if self.running: return
 
+        self._loop_thread = threading.current_thread()
+        self._stopped_event.clear()
         try:
             self.initSockets()
             self.running=True
             self.runLoop()
         except Exception as e:
+            self.running = False
             self.closeResources()
+            self._stopped_event.set()
             raise e
 
     def _bindSocket(self, socket: zmq.Socket, port: int) -> None:
@@ -142,7 +149,9 @@ class ZmqBroker:
             if self.running:
                 logger.exception("Error fatal en el bucle de ZmqBroker")
         finally:
+            self.running = False
             self.closeResources()
+            self._stopped_event.set()
 
     def _routeUnicastRequest(self) -> None:
         frames = self.reqSocketFront.recv_multipart()
@@ -196,6 +205,8 @@ class ZmqBroker:
                 sock.linger = linger_ms
 
     def closeResources(self) -> None:
+        if self.context is None and self.poller is None:
+            return
         logger.info("Closing ZMQ broker resources...")
         self.flush(0.5)
 
@@ -230,8 +241,18 @@ class ZmqBroker:
 
         logger.info("ZMQ broker closed")
 
-    def close(self):
-        self.running=False
+    def close(self) -> None:
+        was_running = self.running
+        self.running = False
+        if (
+            was_running
+            and self._loop_thread is not None
+            and threading.current_thread() is not self._loop_thread
+        ):
+            if not self._stopped_event.wait(timeout=2.0):
+                logger.warning("Timeout esperando el cierre del bucle de ZmqBroker")
+        elif not was_running:
+            self.closeResources()
 
 
 

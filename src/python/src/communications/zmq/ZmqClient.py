@@ -173,7 +173,7 @@ class zmqClient(SenderStrategy):
         if self.broadcastSocket is None: raise ValueError("broadcastSocket is null")
         
         packed= self._wrap(payload=payload, priority=priority)
-        self.multiSocket.send(packed)
+        self.broadcastSocket.send(packed)
 
     def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
         if self.pubSocket is None: raise ValueError("pubSocket is null")

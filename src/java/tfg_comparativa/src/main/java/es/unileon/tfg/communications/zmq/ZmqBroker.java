@@ -1,6 +1,8 @@
 package es.unileon.tfg.communications.zmq;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -25,6 +27,8 @@ public class ZmqBroker implements AutoCloseable {
 
     private final EndpointConfig config;
     private volatile boolean running = false;
+    private volatile CountDownLatch stoppedLatch;
+    private volatile Thread loopThread;
 
     private ZContext context;
     private Poller poller;
@@ -49,12 +53,18 @@ public class ZmqBroker implements AutoCloseable {
         if (this.running) {
             return;
         }
+        this.loopThread = Thread.currentThread();
+        this.stoppedLatch = new CountDownLatch(1);
         try {
             initSockets();
             this.running = true;
             runLoop();
         } catch (Exception e) {
+            this.running = false;
             closeResources();
+            if (this.stoppedLatch != null) {
+                this.stoppedLatch.countDown();
+            }
             throw e;
         }
     }
@@ -92,7 +102,11 @@ public class ZmqBroker implements AutoCloseable {
                 LOGGER.error("Error fatal en el bucle de ZmqBroker", e);
             }
         } finally {
+            this.running = false;
             closeResources(); // Cierra todo al terminar el hilo
+            if (this.stoppedLatch != null) {
+                this.stoppedLatch.countDown();
+            }
         }
     }
 
@@ -257,7 +271,10 @@ public class ZmqBroker implements AutoCloseable {
             this.broadcastSocketBack.setLinger(lingerMs);
     }
 
-    private void closeResources() {
+    private synchronized void closeResources() {
+        if (this.context == null && this.poller == null) {
+            return;
+        }
         LOGGER.info("Closing ZMQ broker resources...");
         this.flush(0.5);
 
@@ -265,23 +282,39 @@ public class ZmqBroker implements AutoCloseable {
             this.poller.close();
             this.poller = null;
         }
-        if (this.reqSocketFront != null)
+        if (this.reqSocketFront != null) {
             this.reqSocketFront.close();
-        if (this.pubSocketFront != null)
+            this.reqSocketFront = null;
+        }
+        if (this.pubSocketFront != null) {
             this.pubSocketFront.close();
-        if (this.multiSocketFront != null)
+            this.pubSocketFront = null;
+        }
+        if (this.multiSocketFront != null) {
             this.multiSocketFront.close();
-        if (this.broadcastSocketFront != null)
+            this.multiSocketFront = null;
+        }
+        if (this.broadcastSocketFront != null) {
             this.broadcastSocketFront.close();
+            this.broadcastSocketFront = null;
+        }
 
-        if (this.reqSocketBack != null)
+        if (this.reqSocketBack != null) {
             this.reqSocketBack.close();
-        if (this.pubSocketBack != null)
+            this.reqSocketBack = null;
+        }
+        if (this.pubSocketBack != null) {
             this.pubSocketBack.close();
-        if (this.multiSocketBack != null)
+            this.pubSocketBack = null;
+        }
+        if (this.multiSocketBack != null) {
             this.multiSocketBack.close();
-        if (this.broadcastSocketBack != null)
+            this.multiSocketBack = null;
+        }
+        if (this.broadcastSocketBack != null) {
             this.broadcastSocketBack.close();
+            this.broadcastSocketBack = null;
+        }
 
         if (this.context != null) {
             this.context.close();
@@ -293,6 +326,14 @@ public class ZmqBroker implements AutoCloseable {
     @Override
     public void close() throws Exception {
         this.running = false;
+        CountDownLatch latch = this.stoppedLatch;
+        if (latch != null && Thread.currentThread() != this.loopThread) {
+            if (!latch.await(2, TimeUnit.SECONDS)) {
+                LOGGER.warn("Timeout esperando el cierre del bucle de ZmqBroker");
+            }
+        } else if (latch == null) {
+            closeResources();
+        }
     }
 
 }
