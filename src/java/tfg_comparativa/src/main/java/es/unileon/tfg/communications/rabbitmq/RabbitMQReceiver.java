@@ -1,5 +1,8 @@
 package es.unileon.tfg.communications.rabbitmq;
 
+import java.time.Duration;
+
+import com.rabbitmq.client.amqp.BackOffDelayPolicy;
 import com.rabbitmq.client.amqp.Connection;
 import com.rabbitmq.client.amqp.ConnectionBuilder;
 import com.rabbitmq.client.amqp.Consumer;
@@ -20,7 +23,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 public class RabbitMQReceiver extends ReceiverStrategy {
-    private final String EXCHANGE_NAME = "PUBSUB_EXANGE";
+    private final String EXCHANGE_NAME = "PUBSUB_EXCHANGE";
     private Environment environment;
     private Connection connection;
     private Consumer consumer;
@@ -45,6 +48,11 @@ public class RabbitMQReceiver extends ReceiverStrategy {
                 this.config.getHost(), this.config.getPort());
 
         ConnectionBuilder builder = environment.connectionBuilder().uri(uri);
+
+        builder.recovery()
+                .activated(true)
+                .topology(true)
+                .backOffDelayPolicy(BackOffDelayPolicy.fixed(Duration.ofSeconds(10)));
 
         if (isEncrypted) {
             boolean verifyHost = Boolean.parseBoolean(

@@ -17,6 +17,7 @@ import es.unileon.tfg.communications.strategies.enums.Reliability;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.rabbitmq.client.amqp.BackOffDelayPolicy;
 import com.rabbitmq.client.amqp.Environment;
 import com.rabbitmq.client.amqp.Management;
 import com.rabbitmq.client.amqp.Message;
@@ -29,7 +30,7 @@ import com.rabbitmq.client.amqp.ConnectionBuilder;
 public class RabbitMQPublisher extends SenderStrategy {
 
     private static final Logger LOGGER = LogManager.getLogger(RabbitMQPublisher.class.getName());
-    private static final String EXCHANGE_NAME = "PUBSUB_EXANGE";
+    private static final String EXCHANGE_NAME = "PUBSUB_EXCHANGE";
 
     private Environment environment;
     private Connection connection;
@@ -96,6 +97,11 @@ public class RabbitMQPublisher extends SenderStrategy {
                 this.config.getPort());
 
         ConnectionBuilder builder = environment.connectionBuilder().uri(uri);
+
+        builder.recovery()
+                .activated(true)
+                .topology(true)
+                .backOffDelayPolicy(BackOffDelayPolicy.fixed(Duration.ofSeconds(10)));
 
         if (isEncrypted) {
             boolean verifyHost = Boolean.parseBoolean(
