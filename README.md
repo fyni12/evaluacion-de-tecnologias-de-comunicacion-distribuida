@@ -12,6 +12,8 @@
 - gRPC 1.85
 - kafka-clients python:2.16.1 | java:4.1
 - latest redpanda broker docker image
+- rabbitmq-amqp-python-client 1.0.2
+- amqp-client 1.7 (para java)
 
 # Ejecucion
 ## Ejecucion local (pruebas)
@@ -33,7 +35,7 @@ docker run --name {containername} -p {puerto host}:{puerto contenedor} -e PORT="
 
 |variable |descripcion|
 |---------|-----------|
-|mode|modo de ejecució, puede ser sender/receiber|
+|mode|modo de ejecución, puede ser sender/receiber|
 |HOST|hosts que permite la maquina|
 |PORT|puerto en el que se espera que corra la maquina|
 
