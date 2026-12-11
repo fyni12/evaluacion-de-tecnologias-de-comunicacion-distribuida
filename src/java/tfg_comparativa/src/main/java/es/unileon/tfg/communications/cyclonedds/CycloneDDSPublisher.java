@@ -1,0 +1,306 @@
+package es.unileon.tfg.communications.cyclonedds;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.eclipse.cyclonedds.core.policy.Property;
+import org.eclipse.cyclonedds.omg.CyclonePolicyFactory;
+
+import org.omg.dds.core.QosProvider;
+import org.omg.dds.core.ServiceEnvironment;
+import org.omg.dds.core.policy.PolicyFactory;
+import org.omg.dds.domain.DomainParticipant;
+import org.omg.dds.domain.DomainParticipantFactory;
+import org.omg.dds.domain.DomainParticipantQos;
+import org.omg.dds.pub.DataWriter;
+import org.omg.dds.pub.DataWriterQos;
+import org.omg.dds.pub.Publisher;
+import org.omg.dds.pub.PublisherQos;
+import org.omg.dds.topic.Topic;
+
+import es.unileon.tfg.communications.dds.VarPackage;
+import es.unileon.tfg.communications.strategies.SenderStrategy;
+import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.enums.Capability;
+import es.unileon.tfg.communications.strategies.enums.Reliability;
+
+public class CycloneDDSPublisher extends SenderStrategy {
+    private static final Logger LOGGER = LogManager.getLogger(CycloneDDSPublisher.class);
+    private DomainParticipant domainParticipant;
+    private DomainParticipantFactory domainParticipantFactory;
+    private PolicyFactory policyFactory;
+    private Topic<VarPackage> sharedTopic;
+    private DataWriterQos defaultWriterQos;
+    private final Map<String, DataWriter<VarPackage>> partitionWriters = new ConcurrentHashMap<>();
+    private ServiceEnvironment env;
+
+    public CycloneDDSPublisher(EndpointConfig config) {
+        super(config);
+
+    }
+
+    @Override
+    public Set<Capability> getCapabilities() {
+        return Set.of(
+                Capability.UNICAST,
+                Capability.MULTICAST,
+                Capability.PUBSUB,
+                Capability.STREAMING,
+                Capability.NATIVE_ENCRYPTION,
+                Capability.QOS_TTL);
+    }
+
+    private DataWriter<VarPackage> getDataWriter(String partitionName) {
+        return partitionWriters.computeIfAbsent(partitionName, pName -> {
+            PublisherQos pubQos = this.domainParticipant.getDefaultPublisherQos()
+                    .withPolicy(policyFactory.Partition().withName(List.of(pName)));
+            Publisher partitionPublisher = this.domainParticipant.createPublisher(pubQos);
+
+            return partitionPublisher.createDataWriter(sharedTopic, defaultWriterQos);
+        });
+    }
+
+    private DataWriterQos buildWriterQosFromConfig() {
+        String reliabilityKind = "BEST_EFFORT_RELIABILITY_QOS";
+        String durabilityKind = "VOLATILE_DURABILITY_QOS";
+        String lifespanXml = "";
+
+        if (this.config != null) {
+            Reliability reliability = this.config.getReliability();
+            if (reliability == Reliability.AT_LEAST_ONE || reliability == Reliability.YES) {
+                reliabilityKind = "RELIABLE_RELIABILITY_QOS";
+            }
+
+            if (this.config.isPersistent()) {
+                durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
+            }
+
+            if (this.config.getDefaultTtlMs() != null && this.config.getDefaultTtlMs() > 0) {
+                long ttlMs = this.config.getDefaultTtlMs();
+                long sec = ttlMs / 1000L;
+                long nanosec = (ttlMs % 1000L) * 1_000_000L;
+                lifespanXml = """
+                            <lifespan>
+                              <duration>
+                                <sec>%d</sec>
+                                <nanosec>%d</nanosec>
+                              </duration>
+                            </lifespan>
+                        """.formatted(sec, nanosec);
+            }
+        }
+
+        String inlineXml = """
+                <dds>
+                  <qos_library name="tfg">
+                    <qos_profile name="tfg_profile">
+                      <datawriter_qos>
+                        <reliability>
+                          <kind>%s</kind>
+                        </reliability>
+                        <durability>
+                          <kind>%s</kind>
+                        </durability>
+                %s      </datawriter_qos>
+                    </qos_profile>
+                  </qos_library>
+                </dds>
+                """.formatted(reliabilityKind, durabilityKind, lifespanXml);
+
+        QosProvider qosProvider = QosProvider.newQosProvider(inlineXml, "tfg::tfg_profile", this.env);
+        return qosProvider.getDataWriterQos();
+    }
+
+    private static String toDdsFileUri(String path) {
+        if (path.startsWith("file:") || path.startsWith("data:") || path.startsWith("pkcs11:")) {
+            return path;
+        }
+        return "file:" + path;
+    }
+
+    private DomainParticipantQos buildParticipantQosFromConfig() {
+        DomainParticipantQos participantQos = this.domainParticipantFactory.getDefaultParticipantQos();
+        if (this.config == null || !this.config.isUseEncryption()) {
+            return participantQos;
+        }
+
+        CyclonePolicyFactory cyclonePolicies = CyclonePolicyFactory.getPolicyFactory(this.env);
+        Property securityProps = cyclonePolicies.Property()
+                .withValue("dds.sec.auth.library.path", "dds_security_auth", false)
+                .withValue("dds.sec.auth.library.init", "init_authentication", false)
+                .withValue("dds.sec.auth.library.finalize", "finalize_authentication", false)
+                .withValue("dds.sec.crypto.library.path", "dds_security_crypto", false)
+                .withValue("dds.sec.crypto.library.init", "init_crypto", false)
+                .withValue("dds.sec.crypto.library.finalize", "finalize_crypto", false);
+
+        if (this.config.getCaPath() != null && !this.config.getCaPath().isBlank()) {
+            securityProps = securityProps.withValue("dds.sec.auth.identity_ca", toDdsFileUri(this.config.getCaPath()),
+                    false);
+        }
+        if (this.config.getCertPath() != null && !this.config.getCertPath().isBlank()) {
+            securityProps = securityProps.withValue("dds.sec.auth.identity_certificate",
+                    toDdsFileUri(this.config.getCertPath()), false);
+        }
+        if (this.config.getKeyPath() != null && !this.config.getKeyPath().isBlank()) {
+            securityProps = securityProps.withValue("dds.sec.auth.private_key", toDdsFileUri(this.config.getKeyPath()),
+                    false);
+        }
+
+        Map<String, Object> extra = this.config.getExtraParams();
+        if (extra != null) {
+            Object governance = extra.get("governancePath");
+            Object permissions = extra.get("permissionsPath");
+            Object permissionsCa = extra.getOrDefault("permissionsCaPath", this.config.getCaPath());
+
+            if (governance != null || permissions != null) {
+                securityProps = securityProps
+                        .withValue("dds.sec.access.library.path", "dds_security_ac", false)
+                        .withValue("dds.sec.access.library.init", "init_access_control", false)
+                        .withValue("dds.sec.access.library.finalize", "finalize_access_control", false);
+                if (permissionsCa != null && !permissionsCa.toString().isBlank()) {
+                    securityProps = securityProps.withValue("dds.sec.access.permissions_ca",
+                            toDdsFileUri(permissionsCa.toString()), false);
+                }
+                if (governance != null && !governance.toString().isBlank()) {
+                    securityProps = securityProps.withValue("dds.sec.access.governance",
+                            toDdsFileUri(governance.toString()), false);
+                }
+                if (permissions != null && !permissions.toString().isBlank()) {
+                    securityProps = securityProps.withValue("dds.sec.access.permissions",
+                            toDdsFileUri(permissions.toString()), false);
+                }
+            }
+        }
+
+        return participantQos.withPolicy(securityProps);
+    }
+
+    @Override
+    public double start() throws Exception {
+        LOGGER.info("starting Cyclone DDS publisher ...");
+        long startNs = System.nanoTime();
+
+        String targetHost = (this.config != null) ? this.config.getHost() : null;
+        if (targetHost != null && !targetHost.isBlank() && System.getenv("CYCLONEDDS_URI") == null) {
+            LOGGER.warn(
+                    "Se ha configurado host '{}' en EndpointConfig, pero org.eclipse.cyclonedds:11.1.0 no expone "
+                            + "createDomain() en Java; para unicast/peers sin multicast configure CYCLONEDDS_URI en el entorno.",
+                    targetHost);
+        }
+
+        System.setProperty(
+                ServiceEnvironment.IMPLEMENTATION_CLASS_NAME_PROPERTY,
+                "org.eclipse.cyclonedds.omg.CycloneServiceEnvironment");
+        this.env = ServiceEnvironment.createInstance(CycloneDDSPublisher.class.getClassLoader());
+        this.domainParticipantFactory = DomainParticipantFactory.getInstance(env);
+        DomainParticipantQos participantQos = buildParticipantQosFromConfig();
+        this.domainParticipant = this.domainParticipantFactory.createParticipant(
+                0, participantQos, null, Collections.emptyList());
+        this.policyFactory = PolicyFactory.getPolicyFactory(env);
+        this.sharedTopic = domainParticipant.createTopic("VarPackageTopic", VarPackage.class);
+
+        this.defaultWriterQos = buildWriterQosFromConfig();
+
+        long elapsedNs = System.nanoTime() - startNs;
+        LOGGER.info("Cyclone DDS publisher started");
+        return elapsedNs / 1_000_000.0;
+    }
+
+    private void sendMsg(String dest, byte[] payload, int priority) throws Exception {
+        byte[] wrapped = wrap(payload, priority);
+        VarPackage msg = new VarPackage();
+        msg.get_data().add(wrapped);
+        getDataWriter(dest).write(msg);
+    }
+
+    @Override
+    public void sendUnicast(byte[] payload, int priority) throws Exception {
+        Object unicastParam = (this.config != null && this.config.getExtraParams() != null)
+                ? this.config.getExtraParams().get("unicastName")
+                : null;
+        String target = (unicastParam != null && !unicastParam.toString().isBlank())
+                ? unicastParam.toString()
+                : "receiver-1";
+        this.sendMsg(target, payload, priority);
+    }
+
+    @Override
+    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
+        this.sendMsg(String.format("multicast.%s", group), payload, priority);
+
+    }
+
+    @Override
+    public void sendBroadcast(byte[] payload, int priority) throws Exception {
+        this.sendMsg("broadcast", payload, priority);
+
+    }
+
+    @Override
+    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
+        this.sendMsg(topic, payload, priority);
+    }
+
+    @Override
+    public void flush(double timeoutSeconds) throws Exception {
+        if (domainParticipant == null || partitionWriters.isEmpty()) {
+            return;
+        }
+
+        long timeoutNs = Math.max(0L, (long) (timeoutSeconds * 1_000_000_000.0));
+        long deadlineNs = System.nanoTime() + timeoutNs;
+
+        for (DataWriter<VarPackage> dw : partitionWriters.values()) {
+            long remainingNs = deadlineNs - System.nanoTime();
+            if (remainingNs <= 0) {
+                LOGGER.warn("El flush excedió el tiempo límite de {} segundos", timeoutSeconds);
+                break;
+            }
+            try {
+                dw.waitForAcknowledgments(remainingNs, TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                LOGGER.warn("El flush excedió el tiempo límite de {} segundos", timeoutSeconds);
+                break;
+            }
+        }
+    }
+
+    @Override
+    public void close() throws Exception {
+        if (domainParticipant == null) {
+            return;
+        }
+
+        try {
+            flush(5.0);
+            boolean isBestEffort = (this.config == null)
+                    || (this.config.getReliability() != Reliability.AT_LEAST_ONE
+                            && this.config.getReliability() != Reliability.YES);
+            if (isBestEffort && !partitionWriters.isEmpty()) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        } finally {
+            partitionWriters.clear();
+            domainParticipant.closeContainedEntities();
+            domainParticipant.close();
+            domainParticipant = null;
+            sharedTopic = null;
+            defaultWriterQos = null;
+            domainParticipantFactory = null;
+            policyFactory = null;
+            env = null;
+        }
+    }
+
+}
