@@ -1,0 +1,19 @@
+module es {
+  module unileon {
+    module tfg {
+      module communications {
+        module dds {
+
+          // Paquete de bytes de longitud arbitraria (equivalente a `bytes data` en test.proto).
+          // Transporta el byte[] generado por MessageEnvelope.pack() (seqId, timestampNs, priority y payload).
+          // No necesita wrapper de destinatario/grupo porque el enrutamiento se delega en PartitionQosPolicy.
+          @topic
+          struct VarPackage {
+            sequence<octet> data;
+          };
+
+        };
+      };
+    };
+  };
+};
