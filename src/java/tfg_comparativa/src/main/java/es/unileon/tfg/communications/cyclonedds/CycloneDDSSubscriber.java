@@ -84,18 +84,57 @@ public class CycloneDDSSubscriber extends ReceiverStrategy {
         return partitions;
     }
 
+    private String buildHistoryXmlFromConfig() {
+        String historyKind = "KEEP_LAST";
+        int historyDepth = 10;
+
+        Map<String, Object> extra = (this.config != null) ? this.config.getExtraParams() : null;
+        if (extra != null) {
+            Object rawKind = extra.get("historyKind");
+            if (rawKind != null && !rawKind.toString().isBlank()) {
+                historyKind = rawKind.toString().trim().toUpperCase();
+            }
+
+            Object rawDepth = extra.get("historyDepth");
+            if (rawDepth instanceof Number num) {
+                if (num.intValue() > 0) {
+                    historyDepth = num.intValue();
+                }
+            } else if (rawDepth != null && !rawDepth.toString().isBlank()) {
+                try {
+                    int parsed = Integer.parseInt(rawDepth.toString().trim());
+                    if (parsed > 0) {
+                        historyDepth = parsed;
+                    }
+                } catch (NumberFormatException e) {
+                    LOGGER.warn("Valor inválido para historyDepth '{}'; usando {}", rawDepth, historyDepth);
+                }
+            }
+        }
+
+        if ("KEEP_ALL".equals(historyKind)
+                || "KEEP_ALL_HISTORY_QOS".equals(historyKind)
+                || "KEEPALL".equals(historyKind)) {
+            return """
+                                    <history>
+                                      <kind>KEEP_ALL_HISTORY_QOS</kind>
+                                    </history>""";
+        }
+        return """
+                                <history>
+                                  <kind>KEEP_LAST_HISTORY_QOS</kind>
+                                  <depth>%d</depth>
+                                </history>""".formatted(historyDepth);
+    }
+
     private DataReaderQos buildReaderQosFromConfig() {
         String reliabilityKind = "BEST_EFFORT_RELIABILITY_QOS";
-        String durabilityKind = "VOLATILE_DURABILITY_QOS";
+        String durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
 
         if (this.config != null) {
             Reliability reliability = this.config.getReliability();
             if (reliability == Reliability.AT_LEAST_ONE || reliability == Reliability.YES) {
                 reliabilityKind = "RELIABLE_RELIABILITY_QOS";
-            }
-
-            if (this.config.isPersistent()) {
-                durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
             }
         }
 
@@ -110,11 +149,12 @@ public class CycloneDDSSubscriber extends ReceiverStrategy {
                         <durability>
                           <kind>%s</kind>
                         </durability>
+                %s
                       </datareader_qos>
                     </qos_profile>
                   </qos_library>
                 </dds>
-                """.formatted(reliabilityKind, durabilityKind);
+                """.formatted(reliabilityKind, durabilityKind, buildHistoryXmlFromConfig());
 
         QosProvider qosProvider = QosProvider.newQosProvider(inlineXml, "tfg::tfg_profile", this.env);
         return qosProvider.getDataReaderQos();

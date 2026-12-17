@@ -33,6 +33,7 @@ import es.unileon.tfg.communications.strategies.enums.Reliability;
 
 public class CycloneDDSPublisher extends SenderStrategy {
     private static final Logger LOGGER = LogManager.getLogger(CycloneDDSPublisher.class);
+    private static final long MATCH_TIMEOUT_MS = 2000L;
     private DomainParticipant domainParticipant;
     private DomainParticipantFactory domainParticipantFactory;
     private PolicyFactory policyFactory;
@@ -57,29 +58,88 @@ public class CycloneDDSPublisher extends SenderStrategy {
                 Capability.QOS_TTL);
     }
 
+    private void waitForMatch(DataWriter<VarPackage> writer, String partitionName) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MATCH_TIMEOUT_MS);
+        while (System.nanoTime() < deadline) {
+            if (!writer.getMatchedSubscriptions().isEmpty()) {
+                return;
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOGGER.warn("Espera de emparejamiento interrumpida en la partición '{}'", partitionName);
+                return;
+            }
+        }
+        LOGGER.warn("No se detectó ningún DataReader emparejado en la partición '{}' tras {} ms",
+                partitionName, MATCH_TIMEOUT_MS);
+    }
+
     private DataWriter<VarPackage> getDataWriter(String partitionName) {
         return partitionWriters.computeIfAbsent(partitionName, pName -> {
             PublisherQos pubQos = this.domainParticipant.getDefaultPublisherQos()
                     .withPolicy(policyFactory.Partition().withName(List.of(pName)));
             Publisher partitionPublisher = this.domainParticipant.createPublisher(pubQos);
 
-            return partitionPublisher.createDataWriter(sharedTopic, defaultWriterQos);
+            DataWriter<VarPackage> writer = partitionPublisher.createDataWriter(sharedTopic, defaultWriterQos);
+            waitForMatch(writer, pName);
+            return writer;
         });
+    }
+
+    private String buildHistoryXmlFromConfig() {
+        String historyKind = "KEEP_LAST";
+        int historyDepth = 10;
+
+        Map<String, Object> extra = (this.config != null) ? this.config.getExtraParams() : null;
+        if (extra != null) {
+            Object rawKind = extra.get("historyKind");
+            if (rawKind != null && !rawKind.toString().isBlank()) {
+                historyKind = rawKind.toString().trim().toUpperCase();
+            }
+
+            Object rawDepth = extra.get("historyDepth");
+            if (rawDepth instanceof Number num) {
+                if (num.intValue() > 0) {
+                    historyDepth = num.intValue();
+                }
+            } else if (rawDepth != null && !rawDepth.toString().isBlank()) {
+                try {
+                    int parsed = Integer.parseInt(rawDepth.toString().trim());
+                    if (parsed > 0) {
+                        historyDepth = parsed;
+                    }
+                } catch (NumberFormatException e) {
+                    LOGGER.warn("Valor inválido para historyDepth '{}'; usando {}", rawDepth, historyDepth);
+                }
+            }
+        }
+
+        if ("KEEP_ALL".equals(historyKind)
+                || "KEEP_ALL_HISTORY_QOS".equals(historyKind)
+                || "KEEPALL".equals(historyKind)) {
+            return """
+                                    <history>
+                                      <kind>KEEP_ALL_HISTORY_QOS</kind>
+                                    </history>""";
+        }
+        return """
+                                <history>
+                                  <kind>KEEP_LAST_HISTORY_QOS</kind>
+                                  <depth>%d</depth>
+                                </history>""".formatted(historyDepth);
     }
 
     private DataWriterQos buildWriterQosFromConfig() {
         String reliabilityKind = "BEST_EFFORT_RELIABILITY_QOS";
-        String durabilityKind = "VOLATILE_DURABILITY_QOS";
+        String durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
         String lifespanXml = "";
 
         if (this.config != null) {
             Reliability reliability = this.config.getReliability();
             if (reliability == Reliability.AT_LEAST_ONE || reliability == Reliability.YES) {
                 reliabilityKind = "RELIABLE_RELIABILITY_QOS";
-            }
-
-            if (this.config.isPersistent()) {
-                durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
             }
 
             if (this.config.getDefaultTtlMs() != null && this.config.getDefaultTtlMs() > 0) {
@@ -108,11 +168,12 @@ public class CycloneDDSPublisher extends SenderStrategy {
                         <durability>
                           <kind>%s</kind>
                         </durability>
+                %s
                 %s      </datawriter_qos>
                     </qos_profile>
                   </qos_library>
                 </dds>
-                """.formatted(reliabilityKind, durabilityKind, lifespanXml);
+                """.formatted(reliabilityKind, durabilityKind, buildHistoryXmlFromConfig(), lifespanXml);
 
         QosProvider qosProvider = QosProvider.newQosProvider(inlineXml, "tfg::tfg_profile", this.env);
         return qosProvider.getDataWriterQos();
