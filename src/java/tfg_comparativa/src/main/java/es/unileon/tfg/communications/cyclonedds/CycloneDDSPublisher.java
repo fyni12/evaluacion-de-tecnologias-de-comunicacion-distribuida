@@ -132,14 +132,24 @@ public class CycloneDDSPublisher extends SenderStrategy {
     }
 
     private DataWriterQos buildWriterQosFromConfig() {
-        String reliabilityKind = "BEST_EFFORT_RELIABILITY_QOS";
+        String reliabilityXml = """
+                        <reliability>
+                          <kind>BEST_EFFORT_RELIABILITY_QOS</kind>
+                        </reliability>""";
         String durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
         String lifespanXml = "";
 
         if (this.config != null) {
             Reliability reliability = this.config.getReliability();
             if (reliability == Reliability.AT_LEAST_ONE || reliability == Reliability.YES) {
-                reliabilityKind = "RELIABLE_RELIABILITY_QOS";
+                reliabilityXml = """
+                        <reliability>
+                          <kind>RELIABLE_RELIABILITY_QOS</kind>
+                          <max_blocking_time>
+                            <sec>10</sec>
+                            <nanosec>0</nanosec>
+                          </max_blocking_time>
+                        </reliability>""";
             }
 
             if (this.config.getDefaultTtlMs() != null && this.config.getDefaultTtlMs() > 0) {
@@ -162,9 +172,7 @@ public class CycloneDDSPublisher extends SenderStrategy {
                   <qos_library name="tfg">
                     <qos_profile name="tfg_profile">
                       <datawriter_qos>
-                        <reliability>
-                          <kind>%s</kind>
-                        </reliability>
+                %s
                         <durability>
                           <kind>%s</kind>
                         </durability>
@@ -173,7 +181,7 @@ public class CycloneDDSPublisher extends SenderStrategy {
                     </qos_profile>
                   </qos_library>
                 </dds>
-                """.formatted(reliabilityKind, durabilityKind, buildHistoryXmlFromConfig(), lifespanXml);
+                """.formatted(reliabilityXml, durabilityKind, buildHistoryXmlFromConfig(), lifespanXml);
 
         QosProvider qosProvider = QosProvider.newQosProvider(inlineXml, "tfg::tfg_profile", this.env);
         return qosProvider.getDataWriterQos();

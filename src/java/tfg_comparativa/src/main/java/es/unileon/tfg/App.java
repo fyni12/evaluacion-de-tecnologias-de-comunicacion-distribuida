@@ -20,7 +20,7 @@ public class App {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            logger.error("Uso: <pub|sub> [unicast|multicast|broadcast|pubsub] [topicOrGroup]");
+            logger.error("Uso: <pub|sub> [unicast|multicast|broadcast|pubsub] [topicOrGroup] [count] [keep_last|keep_all] [historyDepth]");
             System.exit(1);
         }
 
@@ -29,34 +29,42 @@ public class App {
                 ? Topology.valueOf(args[1].trim().toUpperCase())
                 : Topology.UNICAST;
         String topicOrGroup = (args.length > 2) ? args[2] : "default-group";
+        int count = (args.length > 3) ? Integer.parseInt(args[3]) : 1;
+        String historyMode = (args.length > 4) ? args[4].trim().toLowerCase() : "keep_last";
+        int historyDepth = (args.length > 5) ? Integer.parseInt(args[5]) : 10;
 
         EndpointConfig config = new EndpointConfig(null, 0);
         config.setReliablability(Reliability.YES);
         config.setPersistent(true);
+        config.getExtraParams().put("unicastName", "receiver-1");
+        config.getExtraParams().put("historyKind", "keep_all".equals(historyMode) ? "KEEP_ALL" : "KEEP_LAST");
+        config.getExtraParams().put("historyDepth", historyDepth);
 
         if ("pub".equals(role) || "client".equals(role)) {
-            logger.info("Lanzando publisher CycloneDDS (topología: {}, destino: {})", topology, topicOrGroup);
+            logger.info("Lanzando publisher CycloneDDS (topología: {}, destino: {}, count: {}, history: {})",
+                    topology, topicOrGroup, count, historyMode);
 
             // try-with-resources garantiza la llamada automática a close() (que hace flush()) al terminar
             try (SenderStrategy sender = new CycloneDDSPublisher(config)) {
                 double sessionSetupMs = sender.start();
                 logger.info("Sesión CycloneDDS establecida en {} ms", String.format("%.3f", sessionSetupMs));
 
-                // Breve espera para descubrimiento SPDP/SEDP en pruebas locales
-                Thread.sleep(500);
+                long sendStartNs = System.nanoTime();
+                for (int i = 1; i <= count; i++) {
+                    byte[] payload = ("Hola mundo #" + i).getBytes(StandardCharsets.UTF_8);
 
-                byte[] payload = ("hola buenas esto es una prueba (" + topology + ")")
-                        .getBytes(StandardCharsets.UTF_8);
-
-                switch (topology) {
-                    case UNICAST -> sender.sendUnicast(payload);
-                    case MULTICAST -> sender.sendMulticast(payload, topicOrGroup);
-                    case BROADCAST -> sender.sendBroadcast(payload);
-                    case PUBSUB -> sender.sendTopic(payload, topicOrGroup);
+                    switch (topology) {
+                        case UNICAST -> sender.sendUnicast(payload);
+                        case MULTICAST -> sender.sendMulticast(payload, topicOrGroup);
+                        case BROADCAST -> sender.sendBroadcast(payload);
+                        case PUBSUB -> sender.sendTopic(payload, topicOrGroup);
+                    }
                 }
 
-                sender.flush(5.0);
-                logger.info("Mensaje enviado correctamente");
+                sender.flush(10.0);
+                double sendElapsedMs = (System.nanoTime() - sendStartNs) / 1_000_000.0;
+                logger.info("{} mensajes enviados y confirmados en {} ms",
+                        count, String.format("%.3f", sendElapsedMs));
             }
 
         } else if ("sub".equals(role) || "server".equals(role)) {
