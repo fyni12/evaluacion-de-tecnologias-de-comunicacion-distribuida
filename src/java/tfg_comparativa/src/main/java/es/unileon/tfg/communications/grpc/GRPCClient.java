@@ -1,53 +1,43 @@
 package es.unileon.tfg.communications.grpc;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import com.google.protobuf.ByteString;
+
 import es.unileon.tfg.communications.grpc.GrpcTestServiceGrpc.GrpcTestServiceBlockingStub;
-import es.unileon.tfg.communications.grpc.GrpcTestServiceGrpc.GrpcTestServiceStub;
-import es.unileon.tfg.communications.grpc.Test.EmptyMsg;
-import es.unileon.tfg.communications.grpc.Test.Suscription;
 import es.unileon.tfg.communications.grpc.Test.VarPackage;
 import es.unileon.tfg.communications.grpc.Test.VarPackageEnvelope;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Capability;
-import es.unileon.tfg.communications.strategies.enums.TransmissionMode;
-import io.grpc.*;
-import io.grpc.stub.StreamObserver;
-
-import java.io.File;
-import java.io.IOException;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-
-import com.google.protobuf.ByteString;
+import io.grpc.ChannelCredentials;
+import io.grpc.ConnectivityState;
+import io.grpc.Grpc;
+import io.grpc.InsecureChannelCredentials;
+import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
+import io.grpc.TlsChannelCredentials;
+import io.grpc.stub.MetadataUtils;
 
 public class GRPCClient extends SenderStrategy {
 
+    private static final String BROADCAST_DIRECTION = "broadcast";
+    private static final int RETRY_INTERVAL_SECONDS = 5;
     private static final int MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024;
+    private static final Metadata.Key<String> AUTHORIZATION_KEY =
+            Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
 
     private ManagedChannel channel;
     private GrpcTestServiceBlockingStub blockingStub;
-    private GrpcTestServiceStub asyncStub;
-
-    // Gestión del stream de cliente (modo STREAM)
-    private StreamObserver<VarPackage> requestObserver;
-    private CountDownLatch streamFinishLatch;
-    private final Object streamLock = new Object();
-
-    // Gestión del stream de reenvío (Multicast / Broadcast)
-    private StreamObserver<VarPackageEnvelope> forwardObserver;
-    private final Object forwardLock = new Object();
-    private String hostName;
 
     public GRPCClient(EndpointConfig config) {
         super(config);
-    
-    }
-    
-    public GRPCClient(EndpointConfig config, String hostName) {
-        super(config);
-        this.hostName=hostName;
     }
 
     @Override
@@ -56,56 +46,36 @@ public class GRPCClient extends SenderStrategy {
                 Capability.UNICAST,
                 Capability.MULTICAST,
                 Capability.BROADCAST,
-                Capability.STREAMING,
+                Capability.PUBSUB,
                 Capability.NATIVE_ENCRYPTION
         );
     }
 
     @Override
     protected void doStart() throws Exception {
+        if (channel != null) {
+            throw new IllegalStateException("GRPCClient ya está iniciado");
+        }
+
         LOGGER.info("Starting gRPC client...");
         ChannelCredentials credentials = buildChannelCredentials();
         this.channel = Grpc.newChannelBuilderForAddress(config.getHost(), config.getPort(), credentials)
                 .maxInboundMessageSize(MAX_MESSAGE_SIZE_BYTES)
+                .enableRetry()
+                .defaultServiceConfig(buildRetryServiceConfig())
                 .build();
 
-        // Forzamos el establecimiento de conexión y handshake TLS ahora para medir su coste real (Escenario 7)
         waitForChannelReady(this.channel, 5000);
 
-        this.blockingStub = GrpcTestServiceGrpc.newBlockingStub(channel);
-        this.asyncStub = GrpcTestServiceGrpc.newStub(channel);
-
-        subscribeToServer();
-
-        if (config.getMode() == TransmissionMode.STREAM) {
-            openClientStream();
+        GrpcTestServiceBlockingStub stub = GrpcTestServiceGrpc.newBlockingStub(channel);
+        String token = config.getAuthToken();
+        if (token != null && !token.isBlank()) {
+            Metadata headers = new Metadata();
+            headers.put(AUTHORIZATION_KEY, "Bearer " + token);
+            stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
         }
+        this.blockingStub = stub;
         LOGGER.info("gRPC client started");
-    }
-
-    private void subscribeToServer() {
-        if(this.hostName==null) throw new IllegalArgumentException("porfavor introduzca hostname");
-
-        Suscription subscription = Suscription.newBuilder()
-                .setId(this.hostName) // Cambiar por config.getClientId() / config.getId() si EndpointConfig lo define
-                .build();
-
-        asyncStub.subscribe(subscription, new StreamObserver<>() {
-            @Override
-            public void onNext(VarPackage receivedPacket) {
-                LOGGER.debug("Paquete recibido por suscripción: " + receivedPacket.getData().size() + " bytes");
-            }
-
-            @Override
-            public void onError(Throwable t) {
-                LOGGER.warn("Error en el stream de suscripción gRPC: " + t.getMessage(), t);
-            }
-
-            @Override
-            public void onCompleted() {
-                LOGGER.info("Stream de suscripción gRPC cerrado por el servidor.");
-            }
-        });
     }
 
     private ChannelCredentials buildChannelCredentials() throws IOException {
@@ -113,18 +83,37 @@ public class GRPCClient extends SenderStrategy {
             return InsecureChannelCredentials.create();
         }
         TlsChannelCredentials.Builder tlsBuilder = TlsChannelCredentials.newBuilder();
-        if (config.getCaPath() != null) {
+        if (config.getCaPath() != null && !config.getCaPath().isBlank()) {
             tlsBuilder.trustManager(new File(config.getCaPath()));
         }
-        // Si se proveen cert y key del cliente, habilita mTLS (autenticación mutua)
-        if (config.getCertPath() != null && config.getKeyPath() != null) {
+        boolean hasCert = config.getCertPath() != null && !config.getCertPath().isBlank();
+        boolean hasKey = config.getKeyPath() != null && !config.getKeyPath().isBlank();
+        if (hasCert != hasKey) {
+            throw new IllegalArgumentException("certPath y keyPath deben configurarse juntos para mTLS");
+        }
+        if (hasCert) {
             tlsBuilder.keyManager(new File(config.getCertPath()), new File(config.getKeyPath()));
         }
         return tlsBuilder.build();
     }
 
+    private static Map<String, Object> buildRetryServiceConfig() {
+        Map<String, Object> retryPolicy = Map.of(
+                "maxAttempts", 5.0,
+                "initialBackoff", RETRY_INTERVAL_SECONDS + "s",
+                "maxBackoff", RETRY_INTERVAL_SECONDS + "s",
+                "backoffMultiplier", 1.0,
+                "retryableStatusCodes", List.of("UNAVAILABLE")
+        );
+        Map<String, Object> methodConfig = Map.of(
+                "name", List.of(Map.of("service", "GrpcTestService", "method", "send")),
+                "retryPolicy", retryPolicy
+        );
+        return Map.of("methodConfig", List.of(methodConfig));
+    }
+
     private void waitForChannelReady(ManagedChannel ch, long timeoutMs) throws Exception {
-        ConnectivityState state = ch.getState(true); // 'true' inicia la conexión inmediatamente
+        ConnectivityState state = ch.getState(true);
         long deadline = System.currentTimeMillis() + timeoutMs;
 
         while (state != ConnectivityState.READY) {
@@ -139,56 +128,10 @@ public class GRPCClient extends SenderStrategy {
         }
     }
 
-    private void openClientStream() {
-        synchronized (streamLock) {
-            this.streamFinishLatch = new CountDownLatch(1);
-            this.requestObserver = asyncStub.clientStreamingRPC(new StreamObserver<>() {
-                @Override
-                public void onNext(VarPackage summaryResponse) {
-                    LOGGER.info("Respuesta final del stream recibida: " + summaryResponse.getData().size() + " bytes");
-                }
-
-                @Override
-                public void onError(Throwable t) {
-                    LOGGER.warn("Error en clientStreamingRPC: " + t.getMessage(), t);
-                    streamFinishLatch.countDown();
-                }
-
-                @Override
-                public void onCompleted() {
-                    streamFinishLatch.countDown();
-                }
-            });
+    private void sendEnvelope(byte[] payload, String topic, int priority) {
+        if (blockingStub == null) {
+            throw new IllegalStateException("GRPCClient no está iniciado");
         }
-    }
-
-    private void openForwardStream() {
-        synchronized (forwardLock) {
-            this.forwardObserver = asyncStub.forwardMessage(new StreamObserver<>() {
-                @Override
-                public void onNext(EmptyMsg empty) {
-                    // ACK del servidor al cerrar el stream de reenvío
-                }
-
-                @Override
-                public void onError(Throwable t) {
-                    LOGGER.warn("Error en forwardMessage: " + t.getMessage(), t);
-                    synchronized (forwardLock) {
-                        forwardObserver = null;
-                    }
-                }
-
-                @Override
-                public void onCompleted() {
-                    synchronized (forwardLock) {
-                        forwardObserver = null;
-                    }
-                }
-            });
-        }
-    }
-
-    private void sendEnvelope(byte[] payload, String receiverOrGroup, int priority) {
         byte[] packed = wrap(payload, priority);
         VarPackage packet = VarPackage.newBuilder()
                 .setData(ByteString.copyFrom(packed))
@@ -196,76 +139,48 @@ public class GRPCClient extends SenderStrategy {
 
         VarPackageEnvelope envelope = VarPackageEnvelope.newBuilder()
                 .setData(packet)
-                .setReceiverOrGroup(receiverOrGroup)
+                .setTopic(topic)
                 .build();
 
-        synchronized (forwardLock) {
-            if (forwardObserver == null) {
-                openForwardStream();
-            }
-            forwardObserver.onNext(envelope);
-        }
+        blockingStub.send(envelope);
     }
 
     @Override
     public void sendUnicast(byte[] payload, int priority) {
-        // Empaqueta cabecera binaria de 20 bytes (seqId + timestampNs + priority) + payload
-        byte[] packed = wrap(payload, priority);
-        VarPackage packet = VarPackage.newBuilder()
-                .setData(ByteString.copyFrom(packed))
-                .build();
-
-        if (config.getMode() == TransmissionMode.UNARY) {
-            blockingStub.unidirectionalRPC(packet);
-        } else {
-            synchronized (streamLock) {
-                if (requestObserver == null) {
-                    openClientStream();
-                }
-                requestObserver.onNext(packet);
-            }
-        }
+        String unicastName = config.getExtraParams()
+                .getOrDefault("unicastName", "receiver-1").toString();
+        sendEnvelope(payload, unicastName, priority);
     }
 
     @Override
     public void sendMulticast(byte[] payload, String group, int priority) {
-        sendEnvelope(payload, group, priority);
+        sendEnvelope(payload, "multicast." + group, priority);
     }
 
     @Override
     public void sendBroadcast(byte[] payload, int priority) {
-        sendEnvelope(payload, "ALL", priority);
+        sendEnvelope(payload, BROADCAST_DIRECTION, priority);
     }
 
     @Override
     public void sendTopic(byte[] payload, String topic, int priority) {
-        throw new UnsupportedOperationException("gRPC no soporta pub/sub basado en topics");
+        sendEnvelope(payload, topic, priority);
     }
 
     @Override
-    public void flush(double timeoutSeconds) throws Exception {
-        if (config.getMode() == TransmissionMode.STREAM) {
-            CountDownLatch latchToWait;
-            synchronized (streamLock) {
-                if (requestObserver == null) return;
-                requestObserver.onCompleted();
-                requestObserver = null;
-                latchToWait = streamFinishLatch;
-            }
-            if (latchToWait != null) {
-                boolean completed = latchToWait.await((long) (timeoutSeconds * 1000), TimeUnit.MILLISECONDS);
-                if (!completed) {
-                    LOGGER.warn("Timeout en flush() esperando cierre del stream gRPC.");
-                }
-            }
-        }
+    public void flush(double timeoutSeconds) {
+        // Las llamadas unary send() ya confirman entrega en el broker de forma síncrona.
     }
 
     @Override
     public void close() throws Exception {
-        flush(3.0);
         if (channel != null && !channel.isShutdown()) {
-            channel.shutdown().awaitTermination(5, TimeUnit.SECONDS);
+            channel.shutdown();
+            if (!channel.awaitTermination(5, TimeUnit.SECONDS)) {
+                channel.shutdownNow();
+            }
+            channel = null;
+            blockingStub = null;
         }
     }
 }

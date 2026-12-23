@@ -13,6 +13,7 @@ import es.unileon.tfg.communications.cyclonedds.CycloneDDSSubscriber;
 import es.unileon.tfg.communications.fastapi.FastApiReceiver;
 import es.unileon.tfg.communications.fastapi.FastApiSender;
 import es.unileon.tfg.communications.grpc.GRPCClient;
+import es.unileon.tfg.communications.grpc.GRPCReceiver;
 import es.unileon.tfg.communications.grpc.GRPCServer;
 import es.unileon.tfg.communications.redpanda.KafkaConsumerImpl;
 import es.unileon.tfg.communications.redpanda.KafkaProducerImpl;
@@ -26,15 +27,21 @@ import es.unileon.tfg.communications.strategies.enums.Topology;
 public class App {
     private static final Logger logger = LogManager.getLogger(App.class.getName());
     private static final int FASTAPI_MESSAGE_COUNT = 10_000;
+    private static final int GRPC_MESSAGE_COUNT = 100_000;
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            logger.error("Uso: <client|server> [unary|stream] o fastapi <client|server>");
+            logger.error("Uso: <client|server> [unary|stream] | fastapi <client|server> | grpc <broker|receiver|client>");
             System.exit(1);
         }
 
         if ("fastapi".equalsIgnoreCase(args[0])) {
             runFastApi(args);
+            return;
+        }
+
+        if ("grpc".equalsIgnoreCase(args[0])) {
+            runGrpc(args);
             return;
         }
 
@@ -166,6 +173,90 @@ public class App {
                 completed.await();
                 logger.info("Recibidos {} mensajes distintos", FASTAPI_MESSAGE_COUNT);
             }
+        }
+    }
+
+    private static void runGrpc(String[] args) throws Exception {
+        if (args.length < 2) {
+            throw new IllegalArgumentException("Uso: grpc <broker|receiver|client> [count]");
+        }
+
+        String role = args[1].toLowerCase();
+        int messageCount = (args.length >= 3) ? Integer.parseInt(args[2]) : GRPC_MESSAGE_COUNT;
+
+        EndpointConfig config = new EndpointConfig("localhost", 50051);
+        config.getExtraParams().put("unicastName", "receiver-1");
+
+        switch (role) {
+            case "broker", "server" -> {
+                GRPCServer broker = new GRPCServer(config);
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    try {
+                        logger.info("Deteniendo broker gRPC...");
+                        broker.close();
+                    } catch (Exception e) {
+                        logger.error("Error cerrando broker gRPC", e);
+                    }
+                }));
+                broker.start();
+                logger.info("Broker gRPC escuchando en localhost:50051");
+                Thread.currentThread().join();
+            }
+            case "receiver", "sub" -> {
+                CountDownLatch completed = new CountDownLatch(1);
+                BitSet received = new BitSet(messageCount);
+                long[] firstReceiveNs = { 0L };
+
+                try (GRPCReceiver receiver = new GRPCReceiver(config, envelope -> {
+                    long seq = envelope.seqId();
+                    if (seq < 1 || seq > messageCount) {
+                        logger.warn("Secuencia fuera de rango: {}", seq);
+                        return;
+                    }
+                    int index = (int) seq - 1;
+                    if (received.get(index)) {
+                        logger.warn("Mensaje duplicado: seq={}", seq);
+                        return;
+                    }
+                    if (firstReceiveNs[0] == 0L) {
+                        firstReceiveNs[0] = System.nanoTime();
+                    }
+                    received.set(index);
+                    int count = received.cardinality();
+                    if (count % 10_000 == 0) {
+                        logger.info("Mensajes gRPC recibidos: {}/{}", count, messageCount);
+                    }
+                    if (count == messageCount) {
+                        completed.countDown();
+                    }
+                })) {
+                    receiver.start(Topology.UNICAST);
+                    logger.info("GRPCReceiver iniciado; esperando {} mensajes...", messageCount);
+                    completed.await();
+                    double elapsedMs = (System.nanoTime() - firstReceiveNs[0]) / 1_000_000.0;
+                    logger.info("Recibidos {} mensajes distintos en {} ms",
+                            messageCount, String.format("%.3f", elapsedMs));
+                }
+            }
+            case "client", "pub" -> {
+                try (GRPCClient sender = new GRPCClient(config)) {
+                    double sessionSetupMs = sender.start();
+                    logger.info("Sender gRPC conectado en {} ms", String.format("%.3f", sessionSetupMs));
+
+                    long sendStartNs = System.nanoTime();
+                    for (int i = 1; i <= messageCount; i++) {
+                        sender.sendUnicast(("Mensaje " + i).getBytes(StandardCharsets.UTF_8));
+                        if (i % 10_000 == 0) {
+                            logger.info("Mensajes gRPC enviados: {}/{}", i, messageCount);
+                        }
+                    }
+                    double elapsedMs = (System.nanoTime() - sendStartNs) / 1_000_000.0;
+                    logger.info("Enviados {} mensajes al broker gRPC en {} ms",
+                            messageCount, String.format("%.3f", elapsedMs));
+                }
+            }
+            default -> throw new IllegalArgumentException(
+                    "Rol gRPC desconocido '" + role + "'. Usa: broker, receiver o client");
         }
     }
 }

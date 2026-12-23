@@ -2,57 +2,59 @@ package es.unileon.tfg.communications.grpc;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 
-import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
-import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
-import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
-import es.unileon.tfg.communications.strategies.enums.Topology;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
 import io.grpc.Server;
 import io.grpc.ServerCredentials;
 import io.grpc.TlsServerCredentials;
 
-public class GRPCServer extends ReceiverStrategy {
+public class GRPCServer implements AutoCloseable {
 
-    private static final Logger LOGGER = LogManager.getLogger(GRPCServer.class.getName());
+    private static final Logger LOGGER = LogManager.getLogger(GRPCServer.class);
     private static final int MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024;
 
+    private final EndpointConfig config;
     private Server server;
 
-    public GRPCServer(EndpointConfig config, Consumer<MessageEnvelope> onMessage) {
-        super(config, onMessage);
+    public GRPCServer(EndpointConfig config) {
+        this.config = Objects.requireNonNull(config, "config must not be null");
     }
 
-    @Override
-    protected void doStart(Topology topology, String topicOrGroup) throws Exception {
-        if (topology != Topology.UNICAST) {
-            throw new UnsupportedOperationException("GRPCServerTest solo soporta Topology.UNICAST");
+    public synchronized void start() throws IOException {
+        if (server != null && !server.isShutdown()) {
+            throw new IllegalStateException("GRPCServer ya está iniciado");
         }
 
         ServerCredentials credentials = buildServerCredentials();
         this.server = Grpc.newServerBuilderForPort(config.getPort(), credentials)
                 .maxInboundMessageSize(MAX_MESSAGE_SIZE_BYTES)
-                .addService(new GRPCServiceImpl(this.onMessage))
+                .addService(new GRPCServiceImpl())
                 .build()
                 .start();
 
-        LOGGER.info("Servidor gRPC escuchando en el puerto " + config.getPort());
+        LOGGER.info("Servidor gRPC iniciado en el puerto {}", config.getPort());
     }
 
     private ServerCredentials buildServerCredentials() throws IOException {
         if (!config.isUseEncryption()) {
             return InsecureServerCredentials.create();
         }
+        if (config.getCertPath() == null || config.getCertPath().isBlank()
+                || config.getKeyPath() == null || config.getKeyPath().isBlank()) {
+            throw new IllegalArgumentException("certPath y keyPath son obligatorios cuando useEncryption es true");
+        }
+
         TlsServerCredentials.Builder tlsBuilder = TlsServerCredentials.newBuilder()
                 .keyManager(new File(config.getCertPath()), new File(config.getKeyPath()));
 
-        if (config.getCaPath() != null) {
+        if (config.getCaPath() != null && !config.getCaPath().isBlank()) {
             tlsBuilder.trustManager(new File(config.getCaPath()))
                     .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE);
         }
@@ -60,10 +62,13 @@ public class GRPCServer extends ReceiverStrategy {
     }
 
     @Override
-    public void doClose() throws Exception {
+    public synchronized void close() throws InterruptedException {
         if (server != null && !server.isShutdown()) {
-            server.shutdown().awaitTermination(5, TimeUnit.SECONDS);
+            server.shutdown();
+            if (!server.awaitTermination(5, TimeUnit.SECONDS)) {
+                server.shutdownNow();
+            }
+            server = null;
         }
     }
-
 }

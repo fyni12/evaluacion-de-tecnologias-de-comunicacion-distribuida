@@ -1,32 +1,26 @@
 syntax = "proto3";
-option java_package = "es.unileon.tfg.communications.grpc";
-//import "google/protobuf/empty.proto";
 
-// una secuencia de bytes ordenados, dependiendo las necesidades de la prueba se hará mas grande o mas pequeño
+option java_package = "es.unileon.tfg.communications.grpc";
+
+// Secuencia de bytes de tamaño variable.
 message VarPackage {
   bytes data = 1;
 }
 
-message VarPackageEnvelope{
-  VarPackage data=1;
-  string receiverOrGroup=2;
+message VarPackageEnvelope {
+  VarPackage data = 1;
+  string topic = 2;
 }
 
-message Suscription{
-  string id=1;
+message Subscription {
+  repeated string topics = 1;
 }
 
-message EmptyMsg {
-  // Mensaje vacío para respuestas que no requieren datos
-  //*mucho mas rapido para el desarrollo, errores con la libreria de google
-}
+message EmptyMsg {}
 
-service GrpcTestService{
-
-  rpc subscribe(Suscription) returns (stream VarPackage);
-  /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor no responde nada*/
-  rpc unidirectionalRPC(VarPackage) returns (EmptyMsg);
-  /*el cliente manda una cadena de longitud arbitraria de bytes y el servidor responde con la misma cadena*/
-  rpc clientStreamingRPC(stream VarPackage) returns (VarPackage);
-  rpc forwardMessage(stream VarPackageEnvelope) returns (EmptyMsg);
+service GrpcTestService {
+  // Recibe los mensajes publicados en los topics de la suscripción.
+  rpc subscribe(Subscription) returns (stream VarPackageEnvelope);
+  // Una respuesta correcta confirma que el broker ha aceptado el mensaje.
+  rpc send(VarPackageEnvelope) returns (EmptyMsg);
 }
