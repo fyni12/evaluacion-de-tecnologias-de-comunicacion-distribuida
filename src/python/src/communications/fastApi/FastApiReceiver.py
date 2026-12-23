@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 class FastApiReceiver(ReceiverStrategy):
     BROADCAST_DIRECTION = "broadcast"
+    RETRY_INTERVAL_SECONDS = 5.0
 
     def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]) -> None:
         super().__init__(config, on_message)
@@ -92,7 +93,7 @@ class FastApiReceiver(ReceiverStrategy):
             self._loop = loop
             try:
                 loop.run_until_complete(self._connect_all(uris))
-                ready_event.set()
+                loop.call_soon(ready_event.set)
                 loop.run_forever()
             except BaseException as exc:
                 startup_error.append(exc)
@@ -123,25 +124,51 @@ class FastApiReceiver(ReceiverStrategy):
 
     async def _connect_all(self, uris: list[str]) -> None:
         for uri in uris:
-            ws = await connect(
-                uri,
-                ssl=self._ssl_context,
-                additional_headers=self._additional_headers,
-            )
-            self._websockets.append(ws)
-            logger.info("socket connected to the server at %s", uri)
-            self._tasks.append(asyncio.create_task(self._listen(ws, uri)))
+            self._tasks.append(asyncio.create_task(self._listen(uri)))
 
-    async def _listen(self, ws: ClientConnection, uri: str) -> None:
-        try:
-            async for mensaje in ws:
-                if isinstance(mensaje, (bytes, bytearray)):
-                    msg = MessageEnvelope.unpack(bytes(mensaje))
-                    self.on_message(msg)
-        except ConnectionClosed:
-            logger.debug("WebSocket cerrado en %s", uri)
-        except asyncio.CancelledError:
-            raise
+    async def _listen(self, uri: str) -> None:
+        while True:
+            ws: Optional[ClientConnection] = None
+            try:
+                ws = await connect(
+                    uri,
+                    ssl=self._ssl_context,
+                    additional_headers=self._additional_headers,
+                )
+                self._websockets.append(ws)
+                logger.info("socket connected to the server at %s", uri)
+                async for mensaje in ws:
+                    if isinstance(mensaje, (bytes, bytearray)):
+                        msg = MessageEnvelope.unpack(bytes(mensaje))
+                        self.on_message(msg)
+            except asyncio.CancelledError:
+                raise
+            except (ConnectionClosed, OSError, asyncio.TimeoutError) as exc:
+                logger.warning(
+                    "WebSocket desconectado en %s (%s); reintentando en %.1f segundos",
+                    uri,
+                    exc,
+                    self.RETRY_INTERVAL_SECONDS,
+                )
+            except Exception:
+                if ws is None:
+                    logger.exception(
+                        "No se pudo conectar a %s; reintentando en %.1f segundos",
+                        uri,
+                        self.RETRY_INTERVAL_SECONDS,
+                    )
+                else:
+                    raise
+            finally:
+                if ws is not None:
+                    if ws in self._websockets:
+                        self._websockets.remove(ws)
+                    try:
+                        await ws.close()
+                    except Exception:
+                        logger.exception("Error cerrando WebSocket de %s", uri)
+
+            await asyncio.sleep(self.RETRY_INTERVAL_SECONDS)
 
     async def _cleanup_async(self) -> None:
         for task in self._tasks:

@@ -14,10 +14,13 @@ logger = logging.getLogger(__name__)
 
 
 class FastApiSender(SenderStrategy):
-    BROADCAST_DIRECTION="broadcast"
+    BROADCAST_DIRECTION = "broadcast"
+    RETRY_INTERVAL_SECONDS = 5.0
+
     def __init__(self, config: EndpointConfig) -> None:
         super().__init__(config)
         self._client: Optional[httpx.Client] = None
+
     @property
     def capabilities(self) -> Set[Capability]:
         return {
@@ -33,7 +36,16 @@ class FastApiSender(SenderStrategy):
             raise RuntimeError("FastApiSender ya está iniciado")
 
         start_ns = time.perf_counter_ns()
+        self._client = self._connect()
+        elapsed_ns = time.perf_counter_ns() - start_ns
+        logger.info(
+            "FastApiSender conectado a %s en %.2f ms",
+            self._client.base_url,
+            elapsed_ns / 1_000_000.0,
+        )
+        return elapsed_ns / 1_000_000.0
 
+    def _create_client(self) -> httpx.Client:
         scheme = "https" if self.config.use_encryption else "http"
         base_url = f"{scheme}://{self.config.host}:{self.config.port}"
 
@@ -45,33 +57,57 @@ class FastApiSender(SenderStrategy):
             if self.config.cert_path and self.config.key_path:
                 cert = (self.config.cert_path, self.config.key_path)
 
-        client = httpx.Client(
+        return httpx.Client(
             base_url=base_url,
             verify=verify,
             cert=cert,
             timeout=5.0,
         )
-        try:
-            # Fuerza el handshake TCP/TLS y precalienta el pool HTTP keep-alive
-            response = client.get("/openapi.json")
-            response.raise_for_status()
-        except Exception:
-            client.close()
-            raise
 
-        self._client = client
-        elapsed_ns = time.perf_counter_ns() - start_ns
-        logger.info("FastApiSender conectado a %s en %.2f ms", base_url, elapsed_ns / 1_000_000.0)
-        return elapsed_ns / 1_000_000.0
-
+    def _connect(self) -> httpx.Client:
+        while True:
+            client = self._create_client()
+            try:
+                # Fuerza el handshake TCP/TLS y precalienta el pool HTTP keep-alive.
+                response = client.get("/openapi.json")
+                response.raise_for_status()
+                return client
+            except httpx.TransportError as exc:
+                client.close()
+                logger.warning(
+                    "No se pudo conectar con FastAPI (%s); reintentando en %.1f segundos",
+                    exc,
+                    self.RETRY_INTERVAL_SECONDS,
+                )
+                time.sleep(self.RETRY_INTERVAL_SECONDS)
+            except Exception:
+                client.close()
+                raise
 
     def _post(self, receiver_direction: str, payload: bytes, priority: int) -> None:
         if self._client is None:
             raise RuntimeError("FastApiSender no está iniciado. Llama a start() primero.")
 
         msg = self._wrap(payload=payload, priority=priority)
-        response = self._client.post(f"/send/{receiver_direction}", content=msg)
-        response.raise_for_status()
+        while True:
+            client = self._client
+            if client is None:
+                raise RuntimeError("FastApiSender no está iniciado. Llama a start() primero.")
+
+            try:
+                response = client.post(f"/send/{receiver_direction}", content=msg)
+                response.raise_for_status()
+                return
+            except httpx.TransportError as exc:
+                logger.warning(
+                    "Fallo de transporte enviando a %s (%s); reconectando y reintentando",
+                    receiver_direction,
+                    exc,
+                )
+                client.close()
+                if self._client is client:
+                    self._client = None
+                self._client = self._connect()
 
     def send_unicast(self, payload: bytes, priority: int = 0) -> None:
         receiver_direction = self.config.extra_params.get("unicastName", "receiver-1")
