@@ -14,6 +14,8 @@
 - latest redpanda broker docker image
 - rabbitmq-amqp-python-client 1.0.2
 - amqp-client 1.7 (para java)
+- JeroMQ 0.6.0
+- pyzmq 27.3.0
 
 # Ejecucion
 ## Ejecucion local (pruebas)

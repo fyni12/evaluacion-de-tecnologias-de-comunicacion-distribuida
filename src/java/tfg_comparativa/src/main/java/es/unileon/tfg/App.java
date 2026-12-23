@@ -2,6 +2,7 @@ package es.unileon.tfg;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -66,8 +67,23 @@ public class App {
                 }
             }));
 
+            // Como ZmqReceiver.doStart() entra directamente en loop(), este hilo ya queda bloqueado aquí
             receiver.start(Topology.UNICAST);
-            Thread.currentThread().join();
+
+        } else if ("client".equals(role)) {
+            String targetId = "receiver-1";
+            config.setExtraParams(Map.of("targetId", targetId));
+            logger.info("Lanzando ZmqClient en modo {} hacia '{}'", mode, targetId);
+
+            try (SenderStrategy sender = new ZmqClient(config)) {
+                double sessionSetupMs = sender.start();
+                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
+
+                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
+
+                sender.flush(5.0);
+                logger.info("Mensaje enviado correctamente");
+            }
 
         } else {
             logger.error("Rol desconocido '{}'. Usa 'publisher' (o 'client') o 'subscriber' (o 'server').", role);
