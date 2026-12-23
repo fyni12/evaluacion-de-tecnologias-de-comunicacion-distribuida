@@ -1,6 +1,5 @@
 import argparse
-import os
-import sys
+import asyncio
 import threading
 import time
 
@@ -12,11 +11,42 @@ from communications.Strategies import (
     EndpointConfig,
     MessageEnvelope,
     Reliability,
+    Reliability,
     Topology,
     TransmissionMode,
 )
-from communications.cyclonedds.CycloneDDSPublisher import CycloneDDSPublisher
-from communications.cyclonedds.CycloneDDSSubscriber import CycloneDDSSubscriber
+from communications.fastApi.FastApiReceiver import FastApiReceiver
+from communications.fastApi.FastApiSender import FastApiSender
+from communications.fastApi.FastApiServer import FastApiServer
+
+
+def run_server(
+    host: str,
+    port: int,
+    use_encryption: bool,
+    cert_path: str | None,
+    key_path: str | None,
+    ca_path: str | None,
+) -> None:
+    server = FastApiServer(
+        host=host,
+        port=port,
+        use_encryption=use_encryption,
+        cert_path=cert_path,
+        key_path=key_path,
+        ca_path=ca_path,
+    )
+    scheme = "https" if use_encryption else "http"
+    print(f"[SERVER] FastAPI escuchando en {scheme}://{host}:{port} (Ctrl+C para detener)...")
+
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n[SERVER] Deteniendo...")
+    finally:
+        asyncio.run(server.close())
+        print("[SERVER] Cerrado.")
 
 
 def run_subscriber(config: EndpointConfig, topology: Topology, topic_or_group: str | None) -> None:
@@ -40,7 +70,7 @@ def run_subscriber(config: EndpointConfig, topology: Topology, topic_or_group: s
             f"latencia={latencia_ms:.3f} ms | payload='{env.payload.decode('utf-8')}'"
         )
 
-    consumer = CycloneDDSSubscriber(config, on_message=on_message)
+    consumer = FastApiReceiver(config, on_message=on_message)
     consumer.start(topology=topology, topic_or_group=topic_or_group)
     print(f"[CONSUMER] Escuchando en topología={topology.value} (Ctrl+C para detener)...")
 
@@ -61,42 +91,40 @@ def run_producer(
     topology: Topology,
     topic_or_group: str | None,
 ) -> None:
-    target_label = topic_or_group or ("grupo1" if topology == Topology.MULTICAST else "comms.ttl")
-
-    producer = CycloneDDSPublisher(config)
-    handshake_ms = producer.start()
+    sender = FastApiSender(config)
+    handshake_ms = sender.start()
     print(f"[PRODUCER] Conectado en {handshake_ms:.3f} ms. Enviando {count} mensajes ({topology.value})...")
 
     start_ns = time.perf_counter_ns()
     for i in range(1, count + 1):
         mensaje = f"Hola mundo #{i}".encode("utf-8")
         if topology == Topology.UNICAST:
-            producer.send_unicast(payload=mensaje)
+            sender.send_unicast(payload=mensaje)
         elif topology == Topology.BROADCAST:
-            producer.send_broadcast(payload=mensaje)
+            sender.send_broadcast(payload=mensaje)
         elif topology == Topology.MULTICAST:
-            producer.send_multicast(payload=mensaje, group=topic_or_group or "grupo1")
+            sender.send_multicast(payload=mensaje, group=topic_or_group or "grupo1")
         elif topology == Topology.PUBSUB:
-            producer.send_topic(payload=mensaje, topic=target_label)
+            sender.send_topic(payload=mensaje, topic=topic_or_group or "comms.ttl")
         else:
             raise ValueError(f"Topología no soportada: {topology}")
 
-    producer.flush(timeout=10.0)
+    sender.flush(timeout=10.0)
     total_ms = (time.perf_counter_ns() - start_ns) / 1_000_000.0
 
-    producer.close()
+    sender.close()
     print(f"[PRODUCER] {count} mensajes enviados y confirmados en {total_ms:.3f} ms.")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Prueba local de CycloneDDSPublisher / CycloneDDSSubscriber")
+    parser = argparse.ArgumentParser(description="Prueba local de FastAPI (Server / Sender / Receiver)")
     parser.add_argument(
         "role",
-        choices=["publisher", "client", "producer", "subscriber", "server", "consumer"],
-        help="Rol a ejecutar: 'publisher'/'client' o 'subscriber'/'server'",
+        choices=["server", "producer", "consumer"],
+        help="Rol a ejecutar: 'server', 'producer' o 'consumer'",
     )
-    parser.add_argument("--host", default="", help="Host/peer (opcional; para unicast sin multicast use CYCLONEDDS_URI)")
-    parser.add_argument("--port", type=int, default=0, help="Puerto (opcional, no usado por CycloneDDS)")
+    parser.add_argument("--host", default="localhost", help="Host del servidor FastAPI (default: localhost)")
+    parser.add_argument("--port", type=int, default=8000, help="Puerto del servidor FastAPI (default: 8000)")
     parser.add_argument(
         "--delivery",
         choices=["none", "at_most_once", "at_least_once"],
@@ -115,48 +143,50 @@ def main() -> None:
         help="Grupo para multicast (ej. 'grupo1') o topic para pubsub (default: 'comms.ttl')",
     )
     parser.add_argument(
+        "--unicast-name",
+        default="receiver-1",
+        help="Nombre del receptor para topología unicast (default: receiver-1)",
+    )
+    parser.add_argument(
         "--count",
         type=int,
         default=30,
         help="Número de mensajes a enviar si role=producer (default: 30)",
     )
-    parser.add_argument(
-        "--history",
-        choices=["keep_last", "keep_all"],
-        default="keep_last",
-        help="Política de historial DDS (default: keep_last)",
-    )
-    parser.add_argument(
-        "--history-depth",
-        type=int,
-        default=10,
-        help="Profundidad de historial si --history=keep_last (default: 10)",
-    )
+    parser.add_argument("--tls", action="store_true", help="Habilitar TLS/mTLS")
+    parser.add_argument("--cert", default=None, help="Ruta al certificado PEM")
+    parser.add_argument("--key", default=None, help="Ruta a la clave privada PEM")
+    parser.add_argument("--ca", default=None, help="Ruta al certificado CA PEM")
 
     args = parser.parse_args()
 
-    match args.delivery:
-        case "none":
-            reliable = Reliability.NONE
-        case "at_most_once":
-            reliable = Reliability.AT_MOST_ONE
-            reliable = Reliability.NONE
-        case "at_most_once":
-            reliable = Reliability.AT_MOST_ONE
-        case _:
-            reliable = Reliability.AT_LEAST_ONE
-            reliable = Reliability.AT_LEAST_ONE
+    reliability_map = {
+        "none": Reliability.NONE,
+        "at_most_once": Reliability.AT_MOST_ONE,
+        "at_least_once": Reliability.AT_LEAST_ONE,
+    }
+
+    if args.role == "server":
+        run_server(
+            host=args.host,
+            port=args.port,
+            use_encryption=args.tls,
+            cert_path=args.cert,
+            key_path=args.key,
+            ca_path=args.ca,
+        )
+        return
 
     config = EndpointConfig(
         host=args.host,
         port=args.port,
         mode=TransmissionMode.STREAM,
-        reliable=reliable,
-        extra_params={
-            "unicastName": "receiver-1",
-            "historyKind": "KEEP_ALL" if args.history == "keep_all" else "KEEP_LAST",
-            "historyDepth": args.history_depth,
-        },
+        reliable=reliability_map[args.delivery],
+        use_encryption=args.tls,
+        cert_path=args.cert,
+        key_path=args.key,
+        ca_path=args.ca,
+        extra_params={"unicastName": args.unicast_name},
     )
 
     topology = Topology(args.topology)
@@ -169,3 +199,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

@@ -16,6 +16,10 @@
 - amqp-client 1.7 (para java)
 - JeroMQ 0.6.0
 - pyzmq 27.3.0
+- uvicorn 0.58.0
+- fastapi 0.168.1
+- websockets 17.4
+- okhttp 4.12.0
 
 # Ejecucion
 ## Ejecucion local (pruebas)

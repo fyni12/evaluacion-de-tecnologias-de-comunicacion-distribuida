@@ -1,0 +1,263 @@
+package es.unileon.tfg.communications.fastapi;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
+
+import es.unileon.tfg.communications.strategies.SenderStrategy;
+import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.enums.Capability;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
+import org.bouncycastle.openssl.PEMKeyPair;
+import org.bouncycastle.openssl.PEMParser;
+import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
+
+public class FastApiSender extends SenderStrategy {
+
+    private final String BROADCAST_DIRECTION = "broadcast";
+    private final int RETRY_INTERVAL_SECONDS = 5;
+    private static final Logger LOGGER = LogManager.getLogger(FastApiSender.class);
+    private OkHttpClient client;
+
+    public FastApiSender(EndpointConfig config) {
+        super(config);
+    }
+
+    @Override
+    public Set<Capability> getCapabilities() {
+        return Set.of(Capability.UNICAST,
+                Capability.MULTICAST,
+                Capability.BROADCAST,
+                Capability.STREAMING,
+                Capability.NATIVE_ENCRYPTION);
+    }
+
+    @Override
+    public double start() throws Exception {
+        if (client != null) {
+            throw new IllegalStateException("FastApiSender ya está iniciado");
+        }
+
+        LOGGER.info("Starting OkHttp sender ...");
+        double start_ns = System.nanoTime();
+
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
+                .callTimeout(RETRY_INTERVAL_SECONDS, TimeUnit.SECONDS);
+        if (config.isUseEncryption()) {
+            configureTls(builder);
+        }
+        OkHttpClient newClient = builder.build();
+        boolean connected = false;
+        try {
+            HttpUrl url = new HttpUrl.Builder()
+                    .scheme(config.isUseEncryption() ? "https" : "http")
+                    .host(config.getHost())
+                    .port(config.getPort())
+                    .addPathSegment("openapi.json")
+                    .build();
+            Request request = new Request.Builder().url(url).get().build();
+            try (Response response = newClient.newCall(request).execute()) {
+                if (!response.isSuccessful()) {
+                    throw new IOException("Error HTTP al conectar con FastAPI: " + response.code());
+                }
+            }
+            this.client = newClient;
+            connected = true;
+        } finally {
+            if (!connected) {
+                shutdownClient(newClient);
+            }
+        }
+
+        double duration_ns = System.nanoTime() - start_ns;
+        LOGGER.info("OkHttp sender started");
+        return duration_ns / 1_000_000.0; // tiempo real en ms
+    }
+
+    private void configureTls(OkHttpClient.Builder builder) throws Exception {
+        TrustManagerFactory trustFactory = TrustManagerFactory.getInstance(
+                TrustManagerFactory.getDefaultAlgorithm());
+        if (this.config.getCaPath() == null || this.config.getCaPath().isBlank()) {
+            trustFactory.init((KeyStore) null);
+        } else {
+            KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
+            trustStore.load(null, null);
+            List<Certificate> certificates = readCertificates(this.config.getCaPath());
+            for (int i = 0; i < certificates.size(); i++) {
+                trustStore.setCertificateEntry("ca-" + i, certificates.get(i));
+            }
+            trustFactory.init(trustStore);
+        }
+
+        X509TrustManager trustManager = null;
+        for (TrustManager manager : trustFactory.getTrustManagers()) {
+            if (manager instanceof X509TrustManager x509) {
+                trustManager = x509;
+                break;
+            }
+        }
+        if (trustManager == null) {
+            throw new IllegalStateException("No se encontró un gestor de confianza X509");
+        }
+
+        String certPath = this.config.getCertPath();
+        String keyPath = this.config.getKeyPath();
+        boolean hasCert = certPath != null && !certPath.isBlank();
+        boolean hasKey = keyPath != null && !keyPath.isBlank();
+        if (hasCert != hasKey) {
+            throw new IllegalArgumentException("certPath y keyPath deben configurarse juntos para mTLS");
+        }
+
+        KeyManager[] keyManagers = null;
+        if (hasCert) {
+            List<Certificate> chain = readCertificates(certPath);
+            PrivateKey key = readPrivateKey(keyPath);
+            KeyStore keyStore = KeyStore.getInstance(KeyStore.getDefaultType());
+            keyStore.load(null, null);
+            char[] password = new char[0];
+            keyStore.setKeyEntry("client", key, password, chain.toArray(new Certificate[0]));
+            KeyManagerFactory keyFactory = KeyManagerFactory.getInstance(
+                    KeyManagerFactory.getDefaultAlgorithm());
+            keyFactory.init(keyStore, password);
+            keyManagers = keyFactory.getKeyManagers();
+        }
+
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keyManagers, new TrustManager[] { trustManager }, null);
+        builder.sslSocketFactory(context.getSocketFactory(), trustManager);
+    }
+
+    private static List<Certificate> readCertificates(String path) throws Exception {
+        try (InputStream input = Files.newInputStream(Path.of(path))) {
+            List<Certificate> certificates = new ArrayList<>(
+                    CertificateFactory.getInstance("X.509").generateCertificates(input));
+            if (certificates.isEmpty()) {
+                throw new IllegalArgumentException("No se encontraron certificados en " + path);
+            }
+            return certificates;
+        }
+    }
+
+    private static PrivateKey readPrivateKey(String path) throws IOException {
+        try (Reader reader = Files.newBufferedReader(Path.of(path));
+                PEMParser parser = new PEMParser(reader)) {
+            Object object = parser.readObject();
+            JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
+            if (object instanceof PEMKeyPair pair) {
+                return converter.getKeyPair(pair).getPrivate();
+            }
+            if (object instanceof PrivateKeyInfo keyInfo) {
+                return converter.getPrivateKey(keyInfo);
+            }
+            throw new IOException("Clave privada PEM no soportada o cifrada: " + path);
+        }
+    }
+
+    private void post(String receiverDirection, byte[] payload, int priority)
+            throws IOException, InterruptedException {
+        if (client == null) {
+            throw new IllegalStateException("FastApiSender no está iniciado");
+        }
+
+        byte[] message = wrap(payload, priority);
+        HttpUrl destination = new HttpUrl.Builder()
+                .scheme(config.isUseEncryption() ? "https" : "http")
+                .host(config.getHost())
+                .port(config.getPort())
+                .addPathSegment("send")
+                .addPathSegment(receiverDirection)
+                .build();
+        Request request = new Request.Builder()
+                .url(destination)
+                .post(RequestBody.create(message))
+                .build();
+
+        while (true) {
+            OkHttpClient currentClient = client;
+            if (currentClient == null) {
+                throw new IllegalStateException("FastApiSender no está iniciado");
+            }
+
+            Response response;
+            try {
+                response = currentClient.newCall(request).execute();
+            } catch (IOException e) {
+                LOGGER.warn("Fallo de transporte enviando a {}; reintentando en {} segundos",
+                        receiverDirection, RETRY_INTERVAL_SECONDS, e);
+                TimeUnit.SECONDS.sleep(RETRY_INTERVAL_SECONDS);
+                continue;
+            }
+
+            try (response) {
+                if (!response.isSuccessful()) {
+                    throw new IOException("Error HTTP al enviar a " + receiverDirection + ": " + response.code());
+                }
+                return;
+            }
+        }
+    }
+
+    @Override
+    public void sendUnicast(byte[] payload, int priority) throws Exception {
+        String unicastName=this.config.getExtraParams().getOrDefault("unicastName", "receiver-1").toString();
+        this.post(unicastName, payload, priority);
+    }
+
+    @Override
+    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
+        this.post(String.format("multicast.%s", group), payload, priority);
+    }
+
+    @Override
+    public void sendBroadcast(byte[] payload, int priority) throws Exception {
+        this.post(BROADCAST_DIRECTION, payload, priority);
+    }
+
+    @Override
+    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
+        this.post(topic, payload, priority);
+    }
+
+    @Override
+    public void flush(double timeoutSeconds) throws Exception {
+        throw new UnsupportedOperationException("Unimplemented method 'flush'");
+    }
+
+    private static void shutdownClient(OkHttpClient client) {
+        client.connectionPool().evictAll();
+        client.dispatcher().executorService().shutdown();
+    }
+
+    @Override
+    public void close() throws Exception {
+        if (client != null) {
+            shutdownClient(client);
+            client = null;
+        }
+    }
+
+}
