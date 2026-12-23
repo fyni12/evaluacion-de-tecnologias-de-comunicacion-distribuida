@@ -7,11 +7,12 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import es.unileon.tfg.communications.rabbitmq.RabbitMQPublisher;
-import es.unileon.tfg.communications.rabbitmq.RabbitMQReceiver;
+import es.unileon.tfg.communications.cyclonedds.CycloneDDSPublisher;
+import es.unileon.tfg.communications.cyclonedds.CycloneDDSSubscriber;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.enums.Reliability;
 import es.unileon.tfg.communications.strategies.enums.Topology;
 
 
@@ -20,32 +21,58 @@ public class App {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            logger.error("Uso: java -jar app.jar <publisher|subscriber>");
+            logger.error("Uso: <pub|sub> [unicast|multicast|broadcast|pubsub] [topicOrGroup] [count] [keep_last|keep_all] [historyDepth]");
             System.exit(1);
         }
 
         String role = args[0].toLowerCase();
-        EndpointConfig config = new EndpointConfig("localhost", 5672);
+        Topology topology = (args.length > 1)
+                ? Topology.valueOf(args[1].trim().toUpperCase())
+                : Topology.UNICAST;
+        String topicOrGroup = (args.length > 2) ? args[2] : "default-group";
+        int count = (args.length > 3) ? Integer.parseInt(args[3]) : 1;
+        String historyMode = (args.length > 4) ? args[4].trim().toLowerCase() : "keep_last";
+        int historyDepth = (args.length > 5) ? Integer.parseInt(args[5]) : 10;
 
-        if ("client".equals(role) || "publisher".equals(role)) {
-            logger.info("Lanzando publisher RabbitMQ hacia {}:{}", config.getHost(), config.getPort());
+        EndpointConfig config = new EndpointConfig(null, 0);
+        config.setReliablability(Reliability.YES);
+        config.setPersistent(true);
+        config.getExtraParams().put("unicastName", "receiver-1");
+        config.getExtraParams().put("historyKind", "keep_all".equals(historyMode) ? "KEEP_ALL" : "KEEP_LAST");
+        config.getExtraParams().put("historyDepth", historyDepth);
 
-            // try-with-resources garantiza la llamada automática a close() al terminar
-            try (SenderStrategy sender = new RabbitMQPublisher(config)) {
+        if ("pub".equals(role) || "client".equals(role)) {
+            logger.info("Lanzando publisher CycloneDDS (topología: {}, destino: {}, count: {}, history: {})",
+                    topology, topicOrGroup, count, historyMode);
+
+            // try-with-resources garantiza la llamada automática a close() (que hace flush()) al terminar
+            try (SenderStrategy sender = new CycloneDDSPublisher(config)) {
                 double sessionSetupMs = sender.start();
-                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
+                logger.info("Sesión CycloneDDS establecida en {} ms", String.format("%.3f", sessionSetupMs));
 
-                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
-                sender.sendBroadcast("mensaje broadcast de prueba".getBytes(StandardCharsets.UTF_8));
+                long sendStartNs = System.nanoTime();
+                for (int i = 1; i <= count; i++) {
+                    byte[] payload = ("Hola mundo #" + i).getBytes(StandardCharsets.UTF_8);
 
-                sender.flush(5.0);
-                logger.info("Mensajes enviados correctamente");
+                    switch (topology) {
+                        case UNICAST -> sender.sendUnicast(payload);
+                        case MULTICAST -> sender.sendMulticast(payload, topicOrGroup);
+                        case BROADCAST -> sender.sendBroadcast(payload);
+                        case PUBSUB -> sender.sendTopic(payload, topicOrGroup);
+                    }
+                }
+
+                sender.flush(10.0);
+                double sendElapsedMs = (System.nanoTime() - sendStartNs) / 1_000_000.0;
+                logger.info("{} mensajes enviados y confirmados en {} ms",
+                        count, String.format("%.3f", sendElapsedMs));
             }
 
-        } else if ("server".equals(role) || "subscriber".equals(role)) {
-            logger.info("Lanzando subscriber RabbitMQ en {}:{}", config.getHost(), config.getPort());
+        } else if ("sub".equals(role) || "server".equals(role)) {
+            logger.info("Lanzando subscriber CycloneDDS (topología: {}, destino: {}, + broadcast)",
+                    topology, topicOrGroup);
 
-            ReceiverStrategy receiver = new RabbitMQReceiver(config, envelope -> {
+            ReceiverStrategy receiver = new CycloneDDSSubscriber(config, envelope -> {
                 Instant now = Instant.now();
                 long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
                 double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;
@@ -57,36 +84,22 @@ public class App {
                         contenido);
             });
 
-            // Cierre ordenado cuando Docker Swarm o Ctrl+C detenga el proceso (SIGTERM)
+            // Cierre ordenado cuando Docker Swarm o Ctrl+C detengan el proceso
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {
-                    logger.info("Deteniendo subscriber RabbitMQ...");
+                    logger.info("Deteniendo subscriber CycloneDDS...");
                     receiver.close();
                 } catch (Exception e) {
+                    logger.error("Error cerrando el subscriber", e);
                     logger.error("Error cerrando el subscriber", e);
                 }
             }));
 
-            // Como ZmqReceiver.doStart() entra directamente en loop(), este hilo ya queda bloqueado aquí
-            receiver.start(Topology.UNICAST);
-
-        } else if ("client".equals(role)) {
-            String targetId = "receiver-1";
-            config.setExtraParams(Map.of("targetId", targetId));
-            logger.info("Lanzando ZmqClient en modo {} hacia '{}'", mode, targetId);
-
-            try (SenderStrategy sender = new ZmqClient(config)) {
-                double sessionSetupMs = sender.start();
-                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
-
-                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
-
-                sender.flush(5.0);
-                logger.info("Mensaje enviado correctamente");
-            }
+            receiver.start(topology, topicOrGroup);
+            Thread.currentThread().join();
 
         } else {
-            logger.error("Rol desconocido '{}'. Usa 'publisher' (o 'client') o 'subscriber' (o 'server').", role);
+            logger.error("Rol desconocido '{}'. Usa 'pub' (o 'client') o 'sub' (o 'server').", role);
             System.exit(1);
         }
     }

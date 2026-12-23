@@ -1,0 +1,17 @@
+module es {
+  module unileon {
+    module tfg {
+      module communications {
+        module dds {
+
+          // Paquete de bytes de longitud arbitraria
+          @topic
+          struct VarPackage {
+            sequence<octet> data;
+          };
+
+        };
+      };
+    };
+  };
+};

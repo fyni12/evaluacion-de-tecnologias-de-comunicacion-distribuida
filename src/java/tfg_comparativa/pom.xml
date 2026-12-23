@@ -17,6 +17,7 @@
     <maven.compiler.source>21</maven.compiler.source>
     <maven.compiler.target>21</maven.compiler.target>
     <maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
+    <cyclonedds.version>11.1.0</cyclonedds.version>
   </properties>
 
   <dependencies>
@@ -89,8 +90,15 @@
         <groupId>com.rabbitmq.client</groupId>
         <artifactId>amqp-client</artifactId>
         <version>1.7.0</version>
-    </dependency>
+    </dependency>    
     
+    <!--cyclone dds-->
+    <dependency>
+        <groupId>org.eclipse.cyclonedds</groupId>
+        <artifactId>org.eclipse.cyclonedds</artifactId>
+        <version>${cyclonedds.version}</version>
+    </dependency>
+
   </dependencies>
 
   <build>
@@ -137,6 +145,42 @@
     </execution>
   </executions>
 </plugin>
+
+    <plugin>
+      <groupId>org.eclipse.cyclonedds</groupId>
+      <artifactId>org.eclipse.cyclonedds.idlc</artifactId>
+      <version>${cyclonedds.version}</version>
+      <configuration>
+        <sourceDirectory>${project.basedir}/../../idl</sourceDirectory>
+      </configuration>
+      <executions>
+        <execution>
+          <goals>
+            <goal>generate</goal>
+          </goals>
+        </execution>
+      </executions>
+    </plugin>
+
+    <plugin>
+      <groupId>org.codehaus.mojo</groupId>
+      <artifactId>build-helper-maven-plugin</artifactId>
+      <version>3.6.0</version>
+      <executions>
+        <execution>
+          <id>add-cyclonedds-source</id>
+          <phase>generate-sources</phase>
+          <goals>
+            <goal>add-source</goal>
+          </goals>
+          <configuration>
+            <sources>
+              <source>${project.build.directory}/generated-sources/cyclonedds</source>
+            </sources>
+          </configuration>
+        </execution>
+      </executions>
+    </plugin>
   
 </plugins>
 
