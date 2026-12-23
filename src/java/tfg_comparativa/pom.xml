@@ -17,14 +17,25 @@
     <maven.compiler.source>21</maven.compiler.source>
     <maven.compiler.target>21</maven.compiler.target>
     <maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
+    <junit.version>4.11</junit.version>
+    <log4j.version>2.26.1</log4j.version>
+    <grpc.version>1.85.0</grpc.version>
+    <javax.annotation-api.version>1.3.2</javax.annotation-api.version>
+    <kafka-clients.version>4.1.0</kafka-clients.version>
+    <log4j-slf4j-impl.version>2.24.3</log4j-slf4j-impl.version>
+    <jeromq.version>0.6.0</jeromq.version>
+    <amqp-client.version>1.7.0</amqp-client.version>
     <cyclonedds.version>11.1.0</cyclonedds.version>
+    <okhttp.version>4.12.0</okhttp.version>
+    <bouncycastle.version>1.80</bouncycastle.version>
+    <protoc.version>3.25.9</protoc.version>
   </properties>
 
   <dependencies>
     <dependency>
       <groupId>junit</groupId>
       <artifactId>junit</artifactId>
-      <version>4.11</version>
+      <version>${junit.version}</version>
       <scope>test</scope>
     </dependency>
 
@@ -32,49 +43,49 @@
     <dependency>
     <groupId>org.apache.logging.log4j</groupId>
     <artifactId>log4j-api</artifactId>
-    <version>2.26.1</version>
+    <version>${log4j.version}</version>
 </dependency>
 
 <dependency>
     <groupId>org.apache.logging.log4j</groupId>
     <artifactId>log4j-core</artifactId>
-    <version>2.26.1</version>
+    <version>${log4j.version}</version>
 </dependency>
 
     <!--gRPC-->
     <dependency>
       <groupId>io.grpc</groupId>
       <artifactId>grpc-netty-shaded</artifactId>
-      <version>1.85.0</version>
+      <version>${grpc.version}</version>
       <scope>runtime</scope>
     </dependency>
     <dependency>
       <groupId>io.grpc</groupId>
       <artifactId>grpc-protobuf</artifactId>
-      <version>1.85.0</version>
+      <version>${grpc.version}</version>
     </dependency>
     <dependency>
       <groupId>io.grpc</groupId>
       <artifactId>grpc-stub</artifactId>
-      <version>1.85.0</version>
+      <version>${grpc.version}</version>
     </dependency>
     <dependency>
         <groupId>javax.annotation</groupId>
         <artifactId>javax.annotation-api</artifactId>
-        <version>1.3.2</version>
+        <version>${javax.annotation-api.version}</version>
     </dependency>
 
     <!--redpanda-->
     <dependency>
         <groupId>org.apache.kafka</groupId>
         <artifactId>kafka-clients</artifactId>
-        <version>4.1.0</version>
+        <version>${kafka-clients.version}</version>
     </dependency>
 
     <dependency>
         <groupId>org.apache.logging.log4j</groupId>
         <artifactId>log4j-slf4j-impl</artifactId>
-        <version>2.24.3</version> <!-- Usa la misma versión que tu log4j-core -->
+        <version>${log4j-slf4j-impl.version}</version>
     </dependency>
 
     <!--ZMQ-->
@@ -82,14 +93,14 @@
     <dependency>
       <groupId>org.zeromq</groupId>
       <artifactId>jeromq</artifactId>
-      <version>0.6.0</version>
+      <version>${jeromq.version}</version>
     </dependency>
 
     <!--RabbitMQ AMQP 1.0-->
     <dependency>
         <groupId>com.rabbitmq.client</groupId>
         <artifactId>amqp-client</artifactId>
-        <version>1.7.0</version>
+        <version>${amqp-client.version}</version>
     </dependency>    
     
     <!--cyclone dds-->
@@ -103,13 +114,13 @@
     <dependency>
         <groupId>com.squareup.okhttp3</groupId>
         <artifactId>okhttp</artifactId>
-        <version>4.12.0</version>
+        <version>${okhttp.version}</version>
     </dependency>
     
     <dependency>
         <groupId>org.bouncycastle</groupId>
         <artifactId>bcpkix-jdk18on</artifactId>
-        <version>1.80</version>
+        <version>${bouncycastle.version}</version>
     </dependency>
 
   </dependencies>
@@ -139,9 +150,9 @@
   <artifactId>protobuf-maven-plugin</artifactId>
   <version>0.6.1</version>
   <configuration>
-    <protocArtifact>com.google.protobuf:protoc:3.25.9:exe:${os.detected.classifier}</protocArtifact>
+    <protocArtifact>com.google.protobuf:protoc:${protoc.version}:exe:${os.detected.classifier}</protocArtifact>
     <pluginId>grpc-java</pluginId>
-    <pluginArtifact>io.grpc:protoc-gen-grpc-java:1.85.0:exe:${os.detected.classifier}</pluginArtifact>
+    <pluginArtifact>io.grpc:protoc-gen-grpc-java:${grpc.version}:exe:${os.detected.classifier}</pluginArtifact>
     <clearOutputDirectory>false</clearOutputDirectory>
     <checkStaleness>true</checkStaleness>
     <temporaryProtoFileDirectory>${java.io.tmpdir}/tfg-protoc-${maven.build.timestamp}</temporaryProtoFileDirectory>
