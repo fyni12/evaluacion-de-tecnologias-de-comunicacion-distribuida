@@ -17,8 +17,8 @@ import es.unileon.tfg.communications.redpanda.KafkaProducerImpl;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.enums.Reliability;
 import es.unileon.tfg.communications.strategies.enums.Topology;
-import es.unileon.tfg.communications.strategies.enums.TransmissionMode;
 
 
 public class App {
@@ -37,31 +37,53 @@ public class App {
         }
 
         String role = args[0].toLowerCase();
-        TransmissionMode mode = (args.length > 1 && args[1].equalsIgnoreCase("unary"))
-                ? TransmissionMode.UNARY
-                : TransmissionMode.STREAM;
+        Topology topology = (args.length > 1)
+                ? Topology.valueOf(args[1].trim().toUpperCase())
+                : Topology.UNICAST;
+        String topicOrGroup = (args.length > 2) ? args[2] : "default-group";
+        int count = (args.length > 3) ? Integer.parseInt(args[3]) : 1;
+        String historyMode = (args.length > 4) ? args[4].trim().toLowerCase() : "keep_last";
+        int historyDepth = (args.length > 5) ? Integer.parseInt(args[5]) : 10;
 
-        EndpointConfig config = new EndpointConfig("localhost", 9092);
-        config.setMode(mode);
+        EndpointConfig config = new EndpointConfig(null, 0);
+        config.setReliablability(Reliability.YES);
+        config.setPersistent(true);
+        config.getExtraParams().put("unicastName", "receiver-1");
+        config.getExtraParams().put("historyKind", "keep_all".equals(historyMode) ? "KEEP_ALL" : "KEEP_LAST");
+        config.getExtraParams().put("historyDepth", historyDepth);
 
-        if ("client".equals(role)) {
-            logger.info("Lanzando sender gRPC en modo {}", mode);
+        if ("pub".equals(role) || "client".equals(role)) {
+            logger.info("Lanzando publisher CycloneDDS (topología: {}, destino: {}, count: {}, history: {})",
+                    topology, topicOrGroup, count, historyMode);
 
-            // try-with-resources garantiza la llamada automática a flush() y close() al terminar
-            try (SenderStrategy sender = new GRPCClient(config, "SENDER1")) {
+            // try-with-resources garantiza la llamada automática a close() (que hace flush()) al terminar
+            try (SenderStrategy sender = new CycloneDDSPublisher(config)) {
                 double sessionSetupMs = sender.start();
-                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
+                logger.info("Sesión CycloneDDS establecida en {} ms", String.format("%.3f", sessionSetupMs));
 
-                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
-             
-                sender.flush(5.0);
-                logger.info("Mensaje enviado correctamente");
+                long sendStartNs = System.nanoTime();
+                for (int i = 1; i <= count; i++) {
+                    byte[] payload = ("Hola mundo #" + i).getBytes(StandardCharsets.UTF_8);
+
+                    switch (topology) {
+                        case UNICAST -> sender.sendUnicast(payload);
+                        case MULTICAST -> sender.sendMulticast(payload, topicOrGroup);
+                        case BROADCAST -> sender.sendBroadcast(payload);
+                        case PUBSUB -> sender.sendTopic(payload, topicOrGroup);
+                    }
+                }
+
+                sender.flush(10.0);
+                double sendElapsedMs = (System.nanoTime() - sendStartNs) / 1_000_000.0;
+                logger.info("{} mensajes enviados y confirmados en {} ms",
+                        count, String.format("%.3f", sendElapsedMs));
             }
 
-        } else if ("server".equals(role)) {
-            logger.info("Lanzando receiver gRPC en el puerto {}", config.getPort());
+        } else if ("sub".equals(role) || "server".equals(role)) {
+            logger.info("Lanzando subscriber CycloneDDS (topología: {}, destino: {}, + broadcast)",
+                    topology, topicOrGroup);
 
-            ReceiverStrategy receiver = new GRPCServer(config, envelope -> {
+            ReceiverStrategy receiver = new CycloneDDSSubscriber(config, envelope -> {
                 Instant now = Instant.now();
                 long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
                 double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;
@@ -73,21 +95,22 @@ public class App {
                         contenido);
             });
 
-            // Cierre ordenado cuando Docker Swarm detenga el contenedor (SIGTERM)
+            // Cierre ordenado cuando Docker Swarm o Ctrl+C detengan el proceso
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {
-                    logger.info("Deteniendo receiver gRPC...");
+                    logger.info("Deteniendo subscriber CycloneDDS...");
                     receiver.close();
                 } catch (Exception e) {
-                    logger.error("Error cerrando el receiver", e);
+                    logger.error("Error cerrando el subscriber", e);
+                    logger.error("Error cerrando el subscriber", e);
                 }
             }));
 
-            receiver.start(Topology.UNICAST);
+            receiver.start(topology, topicOrGroup);
             Thread.currentThread().join();
 
         } else {
-            logger.error("Rol desconocido '{}'. Usa 'client' o 'server'.", role);
+            logger.error("Rol desconocido '{}'. Usa 'pub' (o 'client') o 'sub' (o 'server').", role);
             System.exit(1);
         }
     }

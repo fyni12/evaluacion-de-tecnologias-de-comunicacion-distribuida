@@ -10,14 +10,14 @@
 
   <name>tfg_comparativa</name>
   <!-- FIXME change it to the project's website -->
-  <!-- !cambiar cuando haya repo --> 
-  <url>http://www.example.com</url> 
+  <url>https://github.com/fyni12/comparativa_sistemas_distribuidos</url> 
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.source>21</maven.compiler.source>
     <maven.compiler.target>21</maven.compiler.target>
     <maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
+    <cyclonedds.version>11.1.0</cyclonedds.version>
   </properties>
 
   <dependencies>
@@ -77,12 +77,35 @@
         <version>2.24.3</version> <!-- Usa la misma versión que tu log4j-core -->
     </dependency>
 
+    <!--ZMQ-->
+
+    <dependency>
+      <groupId>org.zeromq</groupId>
+      <artifactId>jeromq</artifactId>
+      <version>0.6.0</version>
+    </dependency>
+
+    <!--RabbitMQ AMQP 1.0-->
+    <dependency>
+        <groupId>com.rabbitmq.client</groupId>
+        <artifactId>amqp-client</artifactId>
+        <version>1.7.0</version>
+    </dependency>    
+    
+    <!--cyclone dds-->
+    <dependency>
+        <groupId>org.eclipse.cyclonedds</groupId>
+        <artifactId>org.eclipse.cyclonedds</artifactId>
+        <version>${cyclonedds.version}</version>
+    </dependency>
+
     <!-- FastAPI (HTTP + WebSocket + TLS/mTLS PEM) -->
     <dependency>
         <groupId>com.squareup.okhttp3</groupId>
         <artifactId>okhttp</artifactId>
         <version>4.12.0</version>
     </dependency>
+    
     <dependency>
         <groupId>org.bouncycastle</groupId>
         <artifactId>bcpkix-jdk18on</artifactId>
@@ -135,6 +158,42 @@
     </execution>
   </executions>
 </plugin>
+
+    <plugin>
+      <groupId>org.eclipse.cyclonedds</groupId>
+      <artifactId>org.eclipse.cyclonedds.idlc</artifactId>
+      <version>${cyclonedds.version}</version>
+      <configuration>
+        <sourceDirectory>${project.basedir}/../../idl</sourceDirectory>
+      </configuration>
+      <executions>
+        <execution>
+          <goals>
+            <goal>generate</goal>
+          </goals>
+        </execution>
+      </executions>
+    </plugin>
+
+    <plugin>
+      <groupId>org.codehaus.mojo</groupId>
+      <artifactId>build-helper-maven-plugin</artifactId>
+      <version>3.6.0</version>
+      <executions>
+        <execution>
+          <id>add-cyclonedds-source</id>
+          <phase>generate-sources</phase>
+          <goals>
+            <goal>add-source</goal>
+          </goals>
+          <configuration>
+            <sources>
+              <source>${project.build.directory}/generated-sources/cyclonedds</source>
+            </sources>
+          </configuration>
+        </execution>
+      </executions>
+    </plugin>
   
 </plugins>
 

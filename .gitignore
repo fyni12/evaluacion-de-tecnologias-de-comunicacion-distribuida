@@ -38,3 +38,7 @@ target/
 *_pb2.py
 *_pb2_grpc.py
 *_pb2.pyi
+
+# CycloneDDS: ignorar todo excepto archivos .py
+src/python/src/communications/cyclonedds/**
+!src/python/src/communications/cyclonedds/*.py

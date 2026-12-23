@@ -1,0 +1,26 @@
+FROM python:3.11-slim
+
+# 1. Dependencias de compilación y OpenSSL
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    cmake \
+    build-essential \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Clonar y compilar Cyclone DDS con DDS Security
+ENV CYCLONEDDS_HOME=/opt/cyclonedds
+RUN git clone --depth 1 https://github.com/eclipse-cyclonedds/cyclonedds.git /tmp/cyclonedds \
+    && mkdir -p /tmp/cyclonedds/build \
+    && cmake -S /tmp/cyclonedds -B /tmp/cyclonedds/build \
+       -DCMAKE_INSTALL_PREFIX=${CYCLONEDDS_HOME} \
+       -DENABLE_SECURITY=ON \
+       -DENABLE_SSL=ON \
+       -DENABLE_TYPELIB=ON \
+    && cmake --build /tmp/cyclonedds/build --config RelWithDebInfo --target install -j$(nproc) \
+    && rm -rf /tmp/cyclonedds
+
+# 3. Instalar cyclonedds-python compilándolo contra la librería instalada
+RUN pip install --no-cache-dir cyclonedds --no-binary cyclonedds
+
+WORKDIR /app

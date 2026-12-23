@@ -12,6 +12,10 @@
 - gRPC 1.85
 - kafka-clients python:2.16.1 | java:4.1
 - latest redpanda broker docker image
+- rabbitmq-amqp-python-client 1.0.2
+- amqp-client 1.7 (para java)
+- JeroMQ 0.6.0
+- pyzmq 27.3.0
 - uvicorn 0.58.0
 - fastapi 0.168.1
 - websockets 17.4
@@ -37,7 +41,7 @@ docker run --name {containername} -p {puerto host}:{puerto contenedor} -e PORT="
 
 |variable |descripcion|
 |---------|-----------|
-|mode|modo de ejecució, puede ser sender/receiber|
+|mode|modo de ejecución, puede ser sender/receiber|
 |HOST|hosts que permite la maquina|
 |PORT|puerto en el que se espera que corra la maquina|
 

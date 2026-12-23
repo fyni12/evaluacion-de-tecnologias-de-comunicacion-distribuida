@@ -12,7 +12,7 @@ public abstract class SenderStrategy implements AutoCloseable {
     protected final EndpointConfig config;
     private final AtomicLong seqCounter = new AtomicLong(0);
 
-    protected SenderStrategy(EndpointConfig config) {
+    public SenderStrategy(EndpointConfig config) {
         this.config = config;
     }
 

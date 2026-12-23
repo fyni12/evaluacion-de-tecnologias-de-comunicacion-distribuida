@@ -3,9 +3,14 @@ import asyncio
 import threading
 import time
 
+_CYCLONEDDS_PKG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "communications", "cyclonedds")
+if _CYCLONEDDS_PKG_DIR not in sys.path:
+    sys.path.insert(0, _CYCLONEDDS_PKG_DIR)
+
 from communications.Strategies import (
     EndpointConfig,
     MessageEnvelope,
+    Reliability,
     Reliability,
     Topology,
     TransmissionMode,
@@ -44,11 +49,19 @@ def run_server(
         print("[SERVER] Cerrado.")
 
 
-def run_consumer(config: EndpointConfig, topology: Topology, topic_or_group: str | None) -> None:
+def run_subscriber(config: EndpointConfig, topology: Topology, topic_or_group: str | None) -> None:
     recibidos = 0
     stop_event = threading.Event()
 
-    def on_message(env: MessageEnvelope) -> None:
+    def handle_signal(signum, frame) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+
+    logger.info("Lanzando subscriber RabbitMQ en %s:%d", config.host, config.port)
+
+    def on_message(envelope: MessageEnvelope) -> None:
         nonlocal recibidos
         recibidos += 1
         latencia_ms = (time.time_ns() - env.timestamp_ns) / 1_000_000.0
@@ -63,12 +76,13 @@ def run_consumer(config: EndpointConfig, topology: Topology, topic_or_group: str
 
     try:
         while not stop_event.is_set():
-            time.sleep(0.5)
+            stop_event.wait(0.5)
     except KeyboardInterrupt:
-        print("\n[CONSUMER] Deteniendo...")
+        pass
     finally:
-        consumer.close()
-        print(f"[CONSUMER] Cerrado. Total mensajes recibidos: {recibidos}")
+        logger.info("Deteniendo subscriber RabbitMQ...")
+        receiver.close()
+        logger.info("Subscriber cerrado. Total mensajes recibidos: %d", recibidos)
 
 
 def run_producer(
@@ -121,7 +135,7 @@ def main() -> None:
         "--topology",
         choices=["unicast", "broadcast", "multicast", "pubsub"],
         default="unicast",
-        help="Topología de comunicación (default: unicast)",
+        help="Topología de comunicación para el subscriber (default: unicast)",
     )
     parser.add_argument(
         "--target",
@@ -180,8 +194,9 @@ def main() -> None:
     if args.role == "consumer":
         run_consumer(config, topology=topology, topic_or_group=args.target)
     else:
-        run_producer(config, count=args.count, topology=topology, topic_or_group=args.target)
+        run_subscriber(config, topology=Topology(args.topology), topic_or_group=args.target)
 
 
 if __name__ == "__main__":
     main()
+
