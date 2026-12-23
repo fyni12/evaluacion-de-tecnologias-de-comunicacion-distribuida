@@ -1,4 +1,4 @@
-FROM rabbitmq:4-management
+FROM rabbitmq:latest
 
 # Valores por defecto para las variables interpoladas en rabbitmq.conf
 # Pueden sobrescribirse al lanzar el contenedor (-e / docker-compose)
