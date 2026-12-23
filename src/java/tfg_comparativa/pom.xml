@@ -10,8 +10,7 @@
 
   <name>tfg_comparativa</name>
   <!-- FIXME change it to the project's website -->
-  <!-- !cambiar cuando haya repo --> 
-  <url>http://www.example.com</url> 
+  <url>https://github.com/fyni12/comparativa_sistemas_distribuidos</url> 
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -78,6 +77,21 @@
         <version>2.24.3</version> <!-- Usa la misma versión que tu log4j-core -->
     </dependency>
 
+    <!--ZMQ-->
+
+    <dependency>
+      <groupId>org.zeromq</groupId>
+      <artifactId>jeromq</artifactId>
+      <version>0.6.0</version>
+    </dependency>
+
+    <!--RabbitMQ AMQP 1.0-->
+    <dependency>
+        <groupId>com.rabbitmq.client</groupId>
+        <artifactId>amqp-client</artifactId>
+        <version>1.7.0</version>
+    </dependency>    
+    
     <!--cyclone dds-->
     <dependency>
         <groupId>org.eclipse.cyclonedds</groupId>

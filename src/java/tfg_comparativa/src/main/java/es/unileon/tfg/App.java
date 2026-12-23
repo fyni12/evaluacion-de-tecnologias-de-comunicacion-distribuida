@@ -2,6 +2,7 @@ package es.unileon.tfg;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -89,6 +90,7 @@ public class App {
                     logger.info("Deteniendo subscriber CycloneDDS...");
                     receiver.close();
                 } catch (Exception e) {
+                    logger.error("Error cerrando el subscriber", e);
                     logger.error("Error cerrando el subscriber", e);
                 }
             }));
