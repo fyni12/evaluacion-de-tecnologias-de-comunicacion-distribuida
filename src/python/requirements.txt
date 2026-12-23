@@ -2,5 +2,6 @@ grpcio==1.85.0
 grpcio-tools==1.85.0
 
 confluent_kafka==2.16.1
+rabbitmq-amqp-python-client==1.0.2
 
 pyzmq==27.3.0

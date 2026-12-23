@@ -1,128 +1,132 @@
 import argparse
 import logging
 import signal
-import sys
+import threading
 import time
 
 from communications.Strategies import (
     EndpointConfig,
     MessageEnvelope,
+    Reliability,
     Topology,
     TransmissionMode,
 )
-from communications.zmq.ZmqBroker import ZmqBroker
-from communications.zmq.ZmqClient import zmqClient
-from communications.zmq.ZmqReceiver import zmqReceiver
+from communications.rabbitmq.RabbitMQPublisher import RabbitMQPublisher
+from communications.rabbitmq.RabbitMQReceiver import RabbitMQReceiver
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
 )
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("main")
+
+
+def run_subscriber(config: EndpointConfig, topology: Topology, topic_or_group: str | None) -> None:
+    recibidos = 0
+    stop_event = threading.Event()
+
+    def handle_signal(signum, frame) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+
+    logger.info("Lanzando subscriber RabbitMQ en %s:%d", config.host, config.port)
+
+    def on_message(envelope: MessageEnvelope) -> None:
+        nonlocal recibidos
+        recibidos += 1
+        latency_ms = (time.time_ns() - envelope.timestamp_ns) / 1_000_000.0
+        contenido = envelope.payload.decode("utf-8", errors="replace")
+        logger.info(
+            "Recibido [seq=%d] | Latencia E2E=%.3f ms | Payload='%s'",
+            envelope.seq_id,
+            latency_ms,
+            contenido,
+        )
+
+    receiver = RabbitMQReceiver(config, on_message=on_message)
+    try:
+        receiver.start(topology=topology, topic_or_group=topic_or_group)
+        logger.info(
+            "Escuchando en topología=%s (Ctrl+C para detener)...",
+            topology.value,
+        )
+        while not stop_event.is_set():
+            stop_event.wait(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        logger.info("Deteniendo subscriber RabbitMQ...")
+        receiver.close()
+        logger.info("Subscriber cerrado. Total mensajes recibidos: %d", recibidos)
+
+
+def run_publisher(config: EndpointConfig) -> None:
+    logger.info("Lanzando publisher RabbitMQ hacia %s:%d", config.host, config.port)
+    publisher = RabbitMQPublisher(config)
+    try:
+        session_setup_ms = publisher.start()
+        logger.info("Sesión establecida en %.3f ms", session_setup_ms)
+
+        publisher.send_unicast("hola buenas esto es una prueba".encode("utf-8"))
+        publisher.send_broadcast("mensaje broadcast de prueba".encode("utf-8"))
+
+        publisher.flush(5.0)
+        logger.info("Mensajes enviados correctamente")
+    finally:
+        publisher.close()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Prueba local de ZmqBroker / zmqReceiver / zmqClient"
-    )
+    parser = argparse.ArgumentParser(description="Prueba local de RabbitMQPublisher / RabbitMQReceiver")
     parser.add_argument(
         "role",
-        choices=["broker", "server", "client"],
-        help="Rol a ejecutar: 'broker', 'server' o 'client'",
+        choices=["publisher", "client", "producer", "subscriber", "server", "consumer"],
+        help="Rol a ejecutar: 'publisher'/'client' o 'subscriber'/'server'",
+    )
+    parser.add_argument("--host", default="localhost", help="Host del broker (default: localhost)")
+    parser.add_argument("--port", type=int, default=5672, help="Puerto del broker (default: 5672)")
+    parser.add_argument(
+        "--delivery",
+        choices=["none", "at_most_once", "at_least_once"],
+        default="at_least_once",
+        help="Garantía de entrega (default: at_least_once)",
     )
     parser.add_argument(
-        "mode",
-        nargs="?",
-        choices=["unary", "stream"],
-        default="stream",
-        help="Modo de transmisión (default: stream)",
+        "--topology",
+        choices=["unicast", "broadcast", "multicast", "pubsub"],
+        default="unicast",
+        help="Topología de comunicación para el subscriber (default: unicast)",
+    )
+    parser.add_argument(
+        "--target",
+        default=None,
+        help="Grupo para multicast o topic para pubsub (default: None)",
     )
 
     args = parser.parse_args()
+
+    match args.delivery:
+        case "none":
+            reliable = Reliability.NONE
+        case "at_most_once":
+            reliable = Reliability.AT_MOST_ONE
+        case _:
+            reliable = Reliability.AT_LEAST_ONE
+
+    config = EndpointConfig(
+        host=args.host,
+        port=args.port,
+        mode=TransmissionMode.STREAM,
+        reliable=reliable,
+    )
+
     role = args.role.lower()
-    mode = TransmissionMode.UNARY if args.mode.lower() == "unary" else TransmissionMode.STREAM
-
-    # Puerto base 5555 (front: 5555..5558, back: 5565..5568) en local
-    config = EndpointConfig(host="127.0.0.1", port=5555, mode=mode)
-    # Si quieres probar con CurveZMQ descomenta:
-    # config.use_encryption = True
-
-    if role == "broker":
-        logger.info("Lanzando ZmqBroker en el puerto base %d", config.port)
-        broker = ZmqBroker(config)
-
-        def handle_shutdown(signum, frame) -> None:
-            logger.info("Deteniendo ZmqBroker...")
-            broker.close()
-
-        signal.signal(signal.SIGINT, handle_shutdown)
-        signal.signal(signal.SIGTERM, handle_shutdown)
-
-        try:
-            # Bloquea el hilo principal hasta Ctrl+C o SIGTERM
-            broker.start()
-        except KeyboardInterrupt:
-            logger.info("Deteniendo ZmqBroker...")
-        finally:
-            broker.close()
-
-    elif role == "server":
-        target_id = "receiver-1"
-        config.extra_params = {"targetId": target_id}
-        logger.info(
-            "Lanzando ZmqReceiver '%s' conectando a %s:%d",
-            target_id,
-            config.host,
-            config.port,
-        )
-
-        def on_message(envelope: MessageEnvelope) -> None:
-            latency_ms = (time.time_ns() - envelope.timestamp_ns) / 1_000_000.0
-            contenido = envelope.payload.decode("utf-8")
-            logger.info(
-                "Recibido [seq=%d] | Latencia E2E=%.3f ms | Payload='%s'",
-                envelope.seq_id,
-                latency_ms,
-                contenido,
-            )
-
-        receiver = zmqReceiver(config, on_message)
-
-        def handle_shutdown(signum, frame) -> None:
-            logger.info("Deteniendo ZmqReceiver...")
-            receiver.close()
-
-        signal.signal(signal.SIGINT, handle_shutdown)
-        signal.signal(signal.SIGTERM, handle_shutdown)
-
-        try:
-            # Como zmqReceiver._do_start() entra directamente en loop(), este hilo queda bloqueado aquí
-            receiver.start(Topology.UNICAST)
-        except KeyboardInterrupt:
-            logger.info("Deteniendo ZmqReceiver...")
-        finally:
-            receiver.close()
-
-    elif role == "client":
-        target_id = "receiver-1"
-        config.extra_params = {"targetId": target_id}
-        logger.info("Lanzando ZmqClient en modo %s hacia '%s'", mode, target_id)
-
-        sender = zmqClient(config)
-        try:
-            session_setup_ms = sender.start()
-            logger.info("Sesión establecida en %.3f ms", session_setup_ms)
-
-            sender.send_unicast("hola buenas esto es una prueba".encode("utf-8"))
-
-            sender.flush(5.0)
-            logger.info("Mensaje enviado correctamente")
-        finally:
-            sender.close()
-
+    if role in ("publisher", "client", "producer"):
+        run_publisher(config)
     else:
-        logger.error("Rol desconocido '%s'. Usa 'broker', 'server' o 'client'.", role)
-        sys.exit(1)
+        run_subscriber(config, topology=Topology(args.topology), topic_or_group=args.target)
 
 
 if __name__ == "__main__":

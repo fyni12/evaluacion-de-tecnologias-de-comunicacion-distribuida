@@ -7,57 +7,45 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import es.unileon.tfg.communications.rabbitmq.RabbitMQPublisher;
+import es.unileon.tfg.communications.rabbitmq.RabbitMQReceiver;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Topology;
-import es.unileon.tfg.communications.strategies.enums.TransmissionMode;
-import es.unileon.tfg.communications.zmq.ZmqBroker;
-import es.unileon.tfg.communications.zmq.ZmqClient;
-import es.unileon.tfg.communications.zmq.ZmqReceiver;
+
 
 public class App {
     private static final Logger logger = LogManager.getLogger(App.class.getName());
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            logger.error("Uso: java -jar app.jar <broker|server|client> [unary|stream]");
+            logger.error("Uso: java -jar app.jar <publisher|subscriber>");
             System.exit(1);
         }
 
         String role = args[0].toLowerCase();
-        TransmissionMode mode = (args.length > 1 && args[1].equalsIgnoreCase("unary"))
-                ? TransmissionMode.UNARY
-                : TransmissionMode.STREAM;
+        EndpointConfig config = new EndpointConfig("localhost", 5672);
 
-        // Puerto base 5555 (front: 5555..5558, back: 5565..5568) en local
-        EndpointConfig config = new EndpointConfig("127.0.0.1", 5555);
-        config.setMode(mode);
-        // Si quieres probar con CurveZMQ descomenta:
-        // config.setUseEncryption(true);
+        if ("client".equals(role) || "publisher".equals(role)) {
+            logger.info("Lanzando publisher RabbitMQ hacia {}:{}", config.getHost(), config.getPort());
 
-        if ("broker".equals(role)) {
-            logger.info("Lanzando ZmqBroker en el puerto base {}", config.getPort());
-            ZmqBroker broker = new ZmqBroker(config);
+            // try-with-resources garantiza la llamada automática a close() al terminar
+            try (SenderStrategy sender = new RabbitMQPublisher(config)) {
+                double sessionSetupMs = sender.start();
+                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
 
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try {
-                    logger.info("Deteniendo ZmqBroker...");
-                    broker.close();
-                } catch (Exception e) {
-                    logger.error("Error cerrando el broker", e);
-                }
-            }));
+                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
+                sender.sendBroadcast("mensaje broadcast de prueba".getBytes(StandardCharsets.UTF_8));
 
-            // Bloquea el hilo principal hasta Ctrl+C o SIGTERM
-            broker.start();
+                sender.flush(5.0);
+                logger.info("Mensajes enviados correctamente");
+            }
 
-        } else if ("server".equals(role)) {
-            String targetId = "receiver-1";
-            config.setExtraParams(Map.of("targetId", targetId));
-            logger.info("Lanzando ZmqReceiver '{}' conectando a {}:{}", targetId, config.getHost(), config.getPort());
+        } else if ("server".equals(role) || "subscriber".equals(role)) {
+            logger.info("Lanzando subscriber RabbitMQ en {}:{}", config.getHost(), config.getPort());
 
-            ReceiverStrategy receiver = new ZmqReceiver(config, envelope -> {
+            ReceiverStrategy receiver = new RabbitMQReceiver(config, envelope -> {
                 Instant now = Instant.now();
                 long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
                 double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;
@@ -69,12 +57,13 @@ public class App {
                         contenido);
             });
 
+            // Cierre ordenado cuando Docker Swarm o Ctrl+C detenga el proceso (SIGTERM)
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {
-                    logger.info("Deteniendo ZmqReceiver...");
+                    logger.info("Deteniendo subscriber RabbitMQ...");
                     receiver.close();
                 } catch (Exception e) {
-                    logger.error("Error cerrando el receiver", e);
+                    logger.error("Error cerrando el subscriber", e);
                 }
             }));
 
@@ -97,7 +86,7 @@ public class App {
             }
 
         } else {
-            logger.error("Rol desconocido '{}'. Usa 'broker', 'server' o 'client'.", role);
+            logger.error("Rol desconocido '{}'. Usa 'publisher' (o 'client') o 'subscriber' (o 'server').", role);
             System.exit(1);
         }
     }
