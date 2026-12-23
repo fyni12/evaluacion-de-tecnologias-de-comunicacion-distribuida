@@ -12,6 +12,10 @@
 - gRPC 1.85
 - kafka-clients python:2.16.1 | java:4.1
 - latest redpanda broker docker image
+- uvicorn 0.58.0
+- fastapi 0.168.1
+- websockets 17.4
+- okhttp 4.12.0
 
 # Ejecucion
 ## Ejecucion local (pruebas)
