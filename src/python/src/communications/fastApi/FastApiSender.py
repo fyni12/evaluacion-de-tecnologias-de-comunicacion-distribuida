@@ -1,4 +1,3 @@
-import logging
 import time
 from typing import Optional, Set
 
@@ -9,9 +8,6 @@ from communications.Strategies import (
     EndpointConfig,
     SenderStrategy,
 )
-
-logger = logging.getLogger(__name__)
-
 
 class FastApiSender(SenderStrategy):
     BROADCAST_DIRECTION = "broadcast"
@@ -31,19 +27,12 @@ class FastApiSender(SenderStrategy):
             Capability.NATIVE_ENCRYPTION,
         }
 
-    def start(self) -> float:
+    def _do_start(self) -> None:
         if self._client is not None:
             raise RuntimeError("FastApiSender ya está iniciado")
 
-        start_ns = time.perf_counter_ns()
         self._client = self._connect()
-        elapsed_ns = time.perf_counter_ns() - start_ns
-        logger.info(
-            "FastApiSender conectado a %s en %.2f ms",
-            self._client.base_url,
-            elapsed_ns / 1_000_000.0,
-        )
-        return elapsed_ns / 1_000_000.0
+        self.logger.info("FastApiSender conectado a %s", self._client.base_url)
 
     def _create_client(self) -> httpx.Client:
         scheme = "https" if self.config.use_encryption else "http"
@@ -74,7 +63,7 @@ class FastApiSender(SenderStrategy):
                 return client
             except httpx.TransportError as exc:
                 client.close()
-                logger.warning(
+                self.logger.warning(
                     "No se pudo conectar con FastAPI (%s); reintentando en %.1f segundos",
                     exc,
                     self.RETRY_INTERVAL_SECONDS,
@@ -99,7 +88,7 @@ class FastApiSender(SenderStrategy):
                 response.raise_for_status()
                 return
             except httpx.TransportError as exc:
-                logger.warning(
+                self.logger.warning(
                     "Fallo de transporte enviando a %s (%s); reconectando y reintentando",
                     receiver_direction,
                     exc,

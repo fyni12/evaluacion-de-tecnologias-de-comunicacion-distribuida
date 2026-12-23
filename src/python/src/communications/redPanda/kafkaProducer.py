@@ -2,7 +2,6 @@ from typing import Optional, Set
 from confluent_kafka import Producer
 import socket
 import logging
-import time
 from communications.Strategies import (
     Capability,
     EndpointConfig,
@@ -42,9 +41,8 @@ class KafkaProducer(SenderStrategy):
 
         }
         
-    def start(self) -> float:
-        start_ns = time.perf_counter_ns()
-
+    def _do_start(self) -> None:
+        self.logger.info("Starting kafka producer")
         conf = {
             "bootstrap.servers": f"{self.config.host}:{self.config.port}",
             "client.id": socket.gethostname(),
@@ -67,22 +65,20 @@ class KafkaProducer(SenderStrategy):
 
         self.producer.list_topics(timeout=5.0) #fuerza que se produzca una conexion
 
-        elapsed_ns = time.perf_counter_ns() - start_ns
-        logging.info("Produccer iniciado")
-        return elapsed_ns / 1_000_000.0
+        self.logger.info("Kafka producer started")
 
     def _callback(self, err, msg):
         if err is not None:
             key = msg.key() if msg is not None else None
             topic = msg.topic() if msg is not None else "desconocido"
-            logging.warning(
+            self.logger.warning(
                 "Mensaje perdido en topic=%s | key=%s | err=%s",
                 topic,
                 key,
                 err,
             )
-        elif logging.getLogger().isEnabledFor(logging.DEBUG):
-            logging.debug(
+        elif self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
                 "Mensaje entregado: topic=%s [part=%d] @ offset=%d",
                 msg.topic(),
                 msg.partition(),
@@ -114,7 +110,7 @@ class KafkaProducer(SenderStrategy):
         try:
             self.producer.produce(topic=topic, value=packet, key=None, callback=self._callback)
         except BufferError:
-            logging.warning("Cola interna llena, vaciando y volviendo a intentar...")
+            self.logger.warning("Cola interna llena, vaciando y volviendo a intentar...")
             self.producer.poll(0.1)
             self.producer.produce(topic=topic, value=packet, key=None, callback=self._callback)
 
@@ -133,7 +129,7 @@ class KafkaProducer(SenderStrategy):
         
         pendientes = self.producer.flush(timeout=timeout)
         if pendientes > 0:
-            logging.warning("flush() agotó el timeout (%.1fs) con %d mensajes sin confirmar.", timeout, pendientes)
+            self.logger.warning("flush() agotó el timeout (%.1fs) con %d mensajes sin confirmar.", timeout, pendientes)
 
 
     def close(self):

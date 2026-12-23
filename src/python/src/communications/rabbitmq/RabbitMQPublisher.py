@@ -1,5 +1,4 @@
 from datetime import timedelta
-import logging
 import queue
 import struct
 import threading
@@ -27,9 +26,6 @@ from communications.Strategies import (
     Reliability,
     SenderStrategy,
 )
-
-logger = logging.getLogger(__name__)
-
 
 class RabbitMQPublisher(SenderStrategy):
     EXCHANGE_NAME = "PUBSUB_EXCHANGE"
@@ -61,9 +57,8 @@ class RabbitMQPublisher(SenderStrategy):
             Capability.STREAMING,
         }
 
-    def start(self) -> float:
-        logger.info("Starting RabbitMQ publisher...")
-        start_ns = time.perf_counter_ns()
+    def _do_start(self) -> None:
+        self.logger.info("Starting RabbitMQ publisher...")
 
         user = self.config.extra_params.get("rabbitMQUser", "guest")
         password = self.config.extra_params.get("rabbitMQPassword", "guest")
@@ -85,7 +80,7 @@ class RabbitMQPublisher(SenderStrategy):
                 == "true"
             )
             if not verify_host:
-                logger.warning(
+                self.logger.warning(
                     "rabbitMQVerifyHost=false no está soportado directamente en rabbitmq_amqp_python_client"
                 )
 
@@ -127,9 +122,7 @@ class RabbitMQPublisher(SenderStrategy):
         self.publisher = self.connection.publisher()
         self._start_publish_worker()
 
-        elapsed_ns = time.perf_counter_ns() - start_ns
-        logger.info("RabbitMQ publisher started in %.3f ms", elapsed_ns / 1_000_000.0)
-        return elapsed_ns / 1_000_000.0
+        self.logger.info("RabbitMQ publisher started")
 
     def send_unicast(self, payload: bytes, priority: int = 0) -> None:
         routing_key = str(self.config.extra_params.get("unicastName", "receiver-1"))
@@ -173,7 +166,7 @@ class RabbitMQPublisher(SenderStrategy):
             while self._in_flight > 0:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    logger.warning(
+                    self.logger.warning(
                         "Flush expiró tras %s s con %d mensajes pendientes",
                         timeout,
                         self._in_flight,
@@ -232,14 +225,14 @@ class RabbitMQPublisher(SenderStrategy):
                 if delivery.remote_state == Delivery.ACCEPTED:
                     self._mark_done(seq)
                 else:
-                    logger.warning(
+                    self.logger.warning(
                         "Mensaje fallido (status=%s, seq=%s)",
                         delivery.remote_state,
                         seq,
                     )
                     self._handle_failure(seq, msg)
             except Exception as exc:
-                logger.warning("Mensaje fallido (seq=%s): %s", seq, exc)
+                self.logger.warning("Mensaje fallido (seq=%s): %s", seq, exc)
                 self._handle_failure(seq, msg)
 
     def close(self) -> None:

@@ -1,4 +1,3 @@
-import logging
 import os
 import time
 from typing import Dict, Optional, Set
@@ -18,8 +17,6 @@ from communications.Strategies import (
     TransmissionMode,
 )
 from communications.cyclonedds.es.unileon.tfg.communications.dds import VarPackage
-
-logger = logging.getLogger(__name__)
 
 class CycloneDDSPublisher (SenderStrategy):
     
@@ -41,12 +38,11 @@ class CycloneDDSPublisher (SenderStrategy):
                 Capability.QOS_TTL
                 }
     
-        def start(self) -> float:
-            logger.info("Starting cyclone DDS publisher ...")
-            start_ns = time.perf_counter_ns()
+        def _do_start(self) -> None:
+            self.logger.info("Starting cyclone DDS publisher ...")
             host = self.config.host if self.config is not None else None
             if host and host.strip() and os.getenv("CYCLONEDDS_URI") is None:
-                logger.warning(
+                self.logger.warning(
                     "Se ha configurado host '%s' en EndpointConfig, pero no se ha definido CYCLONEDDS_URI; "
                     "para unicast/peers sin multicast configure CYCLONEDDS_URI en el entorno.",
                     host,
@@ -56,9 +52,7 @@ class CycloneDDSPublisher (SenderStrategy):
             self.sharedTopic = Topic(self.domainParticipant, "VarPackageTopic", VarPackage)
             self.defaultWriterQos = self._build_writer_qos_from_config()
 
-            elapsed_ns = time.perf_counter_ns() - start_ns
-            logger.info("cyclone DDS publisher started")
-            return elapsed_ns / 1_000_000.0
+            self.logger.info("cyclone DDS publisher started")
 
         def _get_data_writer(self, partitionName: str) -> DataWriter:
             if partitionName not in self.partitionWriters:
@@ -71,7 +65,7 @@ class CycloneDDSPublisher (SenderStrategy):
                 if writer.get_matched_subscriptions():
                     return
                 time.sleep(0.005)
-            logger.warning(
+            self.logger.warning(
                 "No se detectó ningún DataReader emparejado en la partición '%s' tras %.2f s",
                 partition_name,
                 timeout,
@@ -102,7 +96,7 @@ class CycloneDDSPublisher (SenderStrategy):
                         if parsed_depth > 0:
                             history_depth = parsed_depth
                     except (TypeError, ValueError):
-                        logger.warning("Valor inválido para historyDepth '%s'; usando %d", raw_depth, history_depth)
+                        self.logger.warning("Valor inválido para historyDepth '%s'; usando %d", raw_depth, history_depth)
 
             if history_kind in ("KEEP_ALL", "KEEP_ALL_HISTORY_QOS", "KEEPALL"):
                 return Policy.History.KeepAll
@@ -231,10 +225,10 @@ class CycloneDDSPublisher (SenderStrategy):
             for writer in self.partitionWriters.values():
                 remaining_ns = deadline_ns - time.perf_counter_ns()
                 if remaining_ns <= 0:
-                    logger.warning("El flush excedió el tiempo límite de %s segundos", timeout)
+                    self.logger.warning("El flush excedió el tiempo límite de %s segundos", timeout)
                     break
                 if not writer.wait_for_acks(remaining_ns):
-                    logger.warning("El flush excedió el tiempo límite de %s segundos", timeout)
+                    self.logger.warning("El flush excedió el tiempo límite de %s segundos", timeout)
                     break
     
         def close(self) -> None:
