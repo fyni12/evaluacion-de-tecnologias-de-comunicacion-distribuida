@@ -2,27 +2,26 @@ package es.unileon.tfg;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import es.unileon.tfg.communications.grpc.GRPCClient;
-import es.unileon.tfg.communications.grpc.GRPCServer;
-import es.unileon.tfg.communications.redpanda.KafkaConsumerImpl;
-import es.unileon.tfg.communications.redpanda.KafkaProducerImpl;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Topology;
 import es.unileon.tfg.communications.strategies.enums.TransmissionMode;
-
+import es.unileon.tfg.communications.zmq.ZmqBroker;
+import es.unileon.tfg.communications.zmq.ZmqClient;
+import es.unileon.tfg.communications.zmq.ZmqReceiver;
 
 public class App {
     private static final Logger logger = LogManager.getLogger(App.class.getName());
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
-            logger.error("Uso: java -jar app.jar <client|server> [unary|stream]");
+            logger.error("Uso: java -jar app.jar <broker|server|client> [unary|stream]");
             System.exit(1);
         }
 
@@ -31,27 +30,34 @@ public class App {
                 ? TransmissionMode.UNARY
                 : TransmissionMode.STREAM;
 
-        EndpointConfig config = new EndpointConfig("localhost", 9092);
+        // Puerto base 5555 (front: 5555..5558, back: 5565..5568) en local
+        EndpointConfig config = new EndpointConfig("127.0.0.1", 5555);
         config.setMode(mode);
+        // Si quieres probar con CurveZMQ descomenta:
+        // config.setUseEncryption(true);
 
-        if ("client".equals(role)) {
-            logger.info("Lanzando sender gRPC en modo {}", mode);
+        if ("broker".equals(role)) {
+            logger.info("Lanzando ZmqBroker en el puerto base {}", config.getPort());
+            ZmqBroker broker = new ZmqBroker(config);
 
-            // try-with-resources garantiza la llamada automática a flush() y close() al terminar
-            try (SenderStrategy sender = new GRPCClient(config, "SENDER1")) {
-                double sessionSetupMs = sender.start();
-                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                try {
+                    logger.info("Deteniendo ZmqBroker...");
+                    broker.close();
+                } catch (Exception e) {
+                    logger.error("Error cerrando el broker", e);
+                }
+            }));
 
-                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
-             
-                sender.flush(5.0);
-                logger.info("Mensaje enviado correctamente");
-            }
+            // Bloquea el hilo principal hasta Ctrl+C o SIGTERM
+            broker.start();
 
         } else if ("server".equals(role)) {
-            logger.info("Lanzando receiver gRPC en el puerto {}", config.getPort());
+            String targetId = "receiver-1";
+            config.setExtraParams(Map.of("targetId", targetId));
+            logger.info("Lanzando ZmqReceiver '{}' conectando a {}:{}", targetId, config.getHost(), config.getPort());
 
-            ReceiverStrategy receiver = new GRPCServer(config, envelope -> {
+            ReceiverStrategy receiver = new ZmqReceiver(config, envelope -> {
                 Instant now = Instant.now();
                 long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
                 double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;
@@ -63,21 +69,35 @@ public class App {
                         contenido);
             });
 
-            // Cierre ordenado cuando Docker Swarm detenga el contenedor (SIGTERM)
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {
-                    logger.info("Deteniendo receiver gRPC...");
+                    logger.info("Deteniendo ZmqReceiver...");
                     receiver.close();
                 } catch (Exception e) {
                     logger.error("Error cerrando el receiver", e);
                 }
             }));
 
+            // Como ZmqReceiver.doStart() entra directamente en loop(), este hilo ya queda bloqueado aquí
             receiver.start(Topology.UNICAST);
-            Thread.currentThread().join();
+
+        } else if ("client".equals(role)) {
+            String targetId = "receiver-1";
+            config.setExtraParams(Map.of("targetId", targetId));
+            logger.info("Lanzando ZmqClient en modo {} hacia '{}'", mode, targetId);
+
+            try (SenderStrategy sender = new ZmqClient(config)) {
+                double sessionSetupMs = sender.start();
+                logger.info("Sesión establecida en {} ms", String.format("%.3f", sessionSetupMs));
+
+                sender.sendUnicast("hola buenas esto es una prueba".getBytes(StandardCharsets.UTF_8));
+
+                sender.flush(5.0);
+                logger.info("Mensaje enviado correctamente");
+            }
 
         } else {
-            logger.error("Rol desconocido '{}'. Usa 'client' o 'server'.", role);
+            logger.error("Rol desconocido '{}'. Usa 'broker', 'server' o 'client'.", role);
             System.exit(1);
         }
     }

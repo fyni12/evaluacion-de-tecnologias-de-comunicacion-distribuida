@@ -12,6 +12,8 @@
 - gRPC 1.85
 - kafka-clients python:2.16.1 | java:4.1
 - latest redpanda broker docker image
+- JeroMQ 0.6.0
+- pyzmq 27.3.0
 
 # Ejecucion
 ## Ejecucion local (pruebas)
