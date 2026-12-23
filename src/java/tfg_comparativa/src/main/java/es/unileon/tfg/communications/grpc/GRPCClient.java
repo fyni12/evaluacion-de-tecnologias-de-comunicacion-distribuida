@@ -20,14 +20,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import com.google.protobuf.ByteString;
 
 public class GRPCClient extends SenderStrategy {
 
-    private static final Logger LOGGER = LogManager.getLogger(GRPCClient.class.getName());
     private static final int MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024;
 
     private ManagedChannel channel;
@@ -66,9 +62,8 @@ public class GRPCClient extends SenderStrategy {
     }
 
     @Override
-    public double start() throws Exception {
-        long startNs = System.nanoTime();
-
+    protected void doStart() throws Exception {
+        LOGGER.info("Starting gRPC client...");
         ChannelCredentials credentials = buildChannelCredentials();
         this.channel = Grpc.newChannelBuilderForAddress(config.getHost(), config.getPort(), credentials)
                 .maxInboundMessageSize(MAX_MESSAGE_SIZE_BYTES)
@@ -85,9 +80,7 @@ public class GRPCClient extends SenderStrategy {
         if (config.getMode() == TransmissionMode.STREAM) {
             openClientStream();
         }
-
-        long elapsedNs = System.nanoTime() - startNs;
-        return elapsedNs / 1_000_000.0; // Retorna tiempo de establecimiento en ms
+        LOGGER.info("gRPC client started");
     }
 
     private void subscribeToServer() {

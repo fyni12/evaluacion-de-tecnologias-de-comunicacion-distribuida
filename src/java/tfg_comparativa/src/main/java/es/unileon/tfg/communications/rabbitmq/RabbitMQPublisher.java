@@ -14,8 +14,6 @@ import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Capability;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import com.rabbitmq.client.amqp.BackOffDelayPolicy;
 import com.rabbitmq.client.amqp.Environment;
@@ -29,7 +27,6 @@ import com.rabbitmq.client.amqp.ConnectionBuilder;
 
 public class RabbitMQPublisher extends SenderStrategy {
 
-    private static final Logger LOGGER = LogManager.getLogger(RabbitMQPublisher.class.getName());
     private static final String EXCHANGE_NAME = "PUBSUB_EXCHANGE";
 
     private Environment environment;
@@ -83,9 +80,8 @@ public class RabbitMQPublisher extends SenderStrategy {
     }
 
     @Override
-    public double start() throws Exception {
+    protected void doStart() throws Exception {
         LOGGER.info("Starting RabbitMQ publisher...");
-        long startNs = System.nanoTime();
         environment = new AmqpEnvironmentBuilder().build();
 
         String user = this.config.getExtraParams().getOrDefault("rabbitMQUser", "guest").toString();
@@ -119,9 +115,7 @@ public class RabbitMQPublisher extends SenderStrategy {
         this.publisher = connection.publisherBuilder().publishTimeout(Duration.ofSeconds(10)).build();
         startRetryWorker();
 
-        long durationNs = System.nanoTime() - startNs;
-        LOGGER.info("RabbitMQ started in {} ms", durationNs / 1_000_000.0);
-        return durationNs / 1_000_000.0; // tiempo real en ms
+        LOGGER.info("RabbitMQ publisher started");
     }
 
     @Override

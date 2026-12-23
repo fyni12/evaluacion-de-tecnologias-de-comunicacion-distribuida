@@ -8,16 +8,12 @@ import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 import org.zeromq.SocketType;
 import org.zeromq.ZContext;
 import org.zeromq.ZMQ.Poller;
 import org.zeromq.ZMQ.Socket;
 
 public class ZmqClient extends SenderStrategy {
-
-    private static final Logger LOGGER = LogManager.getLogger(ZmqClient.class.getName());
 
     private ZContext context;
 
@@ -49,9 +45,8 @@ public class ZmqClient extends SenderStrategy {
     }
 
     @Override
-    public double start() throws Exception {
+    protected void doStart() throws Exception {
         LOGGER.info("Starting ZMQ client (encryption={})", this.config.isUseEncryption());
-        double start_ns = System.nanoTime();
 
         try {
             this.context = new ZContext();
@@ -84,10 +79,7 @@ public class ZmqClient extends SenderStrategy {
             LOGGER.warn("Client init failure", e);
             throw e;
         }
-
-        double duration_ns = System.nanoTime() - start_ns;
         LOGGER.info("ZMQ client initialized");
-        return duration_ns / 1_000_000.0;
     }
 
     private void configureClientSocket(Socket socket) {

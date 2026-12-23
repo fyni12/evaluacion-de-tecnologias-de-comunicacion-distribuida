@@ -29,8 +29,6 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.openssl.PEMKeyPair;
 import org.bouncycastle.openssl.PEMParser;
@@ -40,7 +38,6 @@ public class FastApiSender extends SenderStrategy {
 
     private final String BROADCAST_DIRECTION = "broadcast";
     private final int RETRY_INTERVAL_SECONDS = 5;
-    private static final Logger LOGGER = LogManager.getLogger(FastApiSender.class);
     private OkHttpClient client;
 
     public FastApiSender(EndpointConfig config) {
@@ -57,13 +54,12 @@ public class FastApiSender extends SenderStrategy {
     }
 
     @Override
-    public double start() throws Exception {
+    protected void doStart() throws Exception {
         if (client != null) {
             throw new IllegalStateException("FastApiSender ya está iniciado");
         }
 
         LOGGER.info("Starting OkHttp sender ...");
-        double start_ns = System.nanoTime();
 
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .callTimeout(RETRY_INTERVAL_SECONDS, TimeUnit.SECONDS);
@@ -93,9 +89,7 @@ public class FastApiSender extends SenderStrategy {
             }
         }
 
-        double duration_ns = System.nanoTime() - start_ns;
         LOGGER.info("OkHttp sender started");
-        return duration_ns / 1_000_000.0; // tiempo real en ms
     }
 
     private void configureTls(OkHttpClient.Builder builder) throws Exception {

@@ -1,7 +1,5 @@
-import logging
 import queue
 import threading
-import time
 from typing import Optional, Set
 
 import grpc
@@ -14,8 +12,6 @@ from communications.Strategies import (
     SenderStrategy,
     TransmissionMode,
 )
-
-logger = logging.getLogger(__name__)
 
 # Límite de 16 MB para soportar los payloads grandes (1-10 MB) del Escenario 6
 MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024
@@ -54,9 +50,7 @@ class GrpcSenderStrategy(SenderStrategy):
             Capability.NATIVE_ENCRYPTION,
         }
 
-    def start(self) -> float:
-        start_ns = time.perf_counter_ns()
-
+    def _do_start(self) -> None:
         target = f"{self.config.host}:{self.config.port}"
         options = [
             ("grpc.max_send_message_length", MAX_MESSAGE_SIZE_BYTES),
@@ -79,9 +73,6 @@ class GrpcSenderStrategy(SenderStrategy):
         if self.config.mode == TransmissionMode.STREAM:
             self._open_client_stream()
 
-        elapsed_ns = time.perf_counter_ns() - start_ns
-        return elapsed_ns / 1_000_000.0
-
     def _subscribe_to_server(self) -> None:
         if self.host_name is None:
             raise ValueError("Por favor introduzca host_name")
@@ -93,14 +84,14 @@ class GrpcSenderStrategy(SenderStrategy):
         def run_subscribe() -> None:
             try:
                 for received_packet in call:
-                    logger.debug(
+                    self.logger.debug(
                         "Paquete recibido por suscripción: %d bytes",
                         len(received_packet.data),
                     )
-                logger.info("Stream de suscripción gRPC cerrado por el servidor.")
+                self.logger.info("Stream de suscripción gRPC cerrado por el servidor.")
             except grpc.RpcError as e:
                 if e.code() != grpc.StatusCode.CANCELLED:
-                    logger.warning("Error en el stream de suscripción gRPC: %s", e.details())
+                    self.logger.warning("Error en el stream de suscripción gRPC: %s", e.details())
 
         self._subscribe_thread = threading.Thread(target=run_subscribe, daemon=True)
         self._subscribe_thread.start()
@@ -143,9 +134,9 @@ class GrpcSenderStrategy(SenderStrategy):
             def run_stream():
                 try:
                     response = self.stub.clientStreamingRPC(request_iterator())
-                    logger.debug("Stream cerrado con respuesta: %s", response.data)
+                    self.logger.debug("Stream cerrado con respuesta: %s", response.data)
                 except grpc.RpcError as e:
-                    logger.warning("Error en clientStreamingRPC: %s", e.details())
+                    self.logger.warning("Error en clientStreamingRPC: %s", e.details())
 
             self._stream_thread = threading.Thread(target=run_stream, daemon=True)
             self._stream_thread.start()
@@ -169,7 +160,7 @@ class GrpcSenderStrategy(SenderStrategy):
                 try:
                     self.stub.forwardMessage(envelope_iterator())
                 except grpc.RpcError as e:
-                    logger.warning("Error en forwardMessage: %s", e.details())
+                    self.logger.warning("Error en forwardMessage: %s", e.details())
                 finally:
                     with self._forward_lock:
                         if self._forward_queue is q:
@@ -211,7 +202,7 @@ class GrpcSenderStrategy(SenderStrategy):
             try:
                 self.stub.unidirectionalRPC(packet)
             except grpc.RpcError as e:
-                logger.warning("Error enviando unidirectionalRPC: %s", e.details())
+                self.logger.warning("Error enviando unidirectionalRPC: %s", e.details())
                 raise
         else:
             if self._stream_queue is None or self._stream_thread is None or not self._stream_thread.is_alive():
@@ -240,7 +231,7 @@ class GrpcSenderStrategy(SenderStrategy):
             if t is not None and t.is_alive():
                 t.join(timeout=timeout)
                 if t.is_alive():
-                    logger.warning("Timeout en flush() esperando cierre del stream gRPC.")
+                    self.logger.warning("Timeout en flush() esperando cierre del stream gRPC.")
 
     def close(self) -> None:
         self.flush(timeout=3.0)

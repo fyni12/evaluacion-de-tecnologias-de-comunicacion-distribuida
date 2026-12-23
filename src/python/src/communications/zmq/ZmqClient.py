@@ -1,12 +1,9 @@
-import logging
 import time
 from typing import Optional, Set
 import zmq
 
 from communications.Strategies import EndpointConfig, MessageEnvelope, SenderStrategy, Capability
 from communications.zmq.ZmqSecurityHelper import configureConnectSocket
-
-logger = logging.getLogger(__name__)
 
 PUBSUB_PORT_OFFSET = 1
 MULTICAST_PORT_OFFSET = 2
@@ -39,9 +36,8 @@ class zmqClient(SenderStrategy):
             Capability.NATIVE_ENCRYPTION,
         }
 
-    def start(self) -> float:
-        logger.info("Starting ZMQ client (encryption=%s)", self.config.use_encryption)
-        start_ns = time.perf_counter_ns()
+    def _do_start(self) -> None:
+        self.logger.info("Starting ZMQ client (encryption=%s)", self.config.use_encryption)
 
         self.context = zmq.Context()
 
@@ -65,9 +61,6 @@ class zmqClient(SenderStrategy):
 
         self.poller = zmq.Poller()
         self.poller.register(self.reqSocket, zmq.POLLIN)
-
-        elapsed_ns = time.perf_counter_ns() - start_ns
-        return elapsed_ns / 1_000_000.0
 
     def _configure_client_socket(self, socket: zmq.Socket) -> None:
         configureConnectSocket(socket=socket, config=self.config)
@@ -104,7 +97,7 @@ class zmqClient(SenderStrategy):
                 if reply == "ERR:UNREACHABLE":
                     retries_left -= 1
                     if retries_left == 0:
-                        logger.warning(
+                        self.logger.warning(
                             "E: target '%s' unreachable after %d retries, abandoning",
                             targetId,
                             RETRIES,
@@ -113,7 +106,7 @@ class zmqClient(SenderStrategy):
                             f"Target '{targetId}' unreachable after {RETRIES} retries"
                         )
 
-                    logger.warning(
+                    self.logger.warning(
                         "W: target '%s' unreachable, waiting 200ms and retrying (%d left)",
                         targetId,
                         retries_left,
@@ -124,26 +117,26 @@ class zmqClient(SenderStrategy):
 
                 try:
                     if int(reply) == current_seq:
-                        logger.debug("I: server replied OK (%s)", reply)
+                        self.logger.debug("I: server replied OK (%s)", reply)
                         expect_reply = False
                     else:
-                        logger.error(
+                        self.logger.error(
                             "E: sequence mismatch from server: expected %d, got %s",
                             current_seq,
                             reply,
                         )
                 except ValueError:
-                    logger.error("E: malformed reply from server: %s", reply)
+                    self.logger.error("E: malformed reply from server: %s", reply)
 
             else:
                 retries_left -= 1
                 if retries_left == 0:
-                    logger.warning("E: server seems to be offline, abandoning")
+                    self.logger.warning("E: server seems to be offline, abandoning")
                     raise TimeoutError(
                         f"Server seems to be offline after {RETRIES} retries"
                     )
 
-                logger.warning(
+                self.logger.warning(
                     "W: no response from server, retrying (%d left)", retries_left
                 )
                 self._recreate_and_resend(targetId, packed)
@@ -152,7 +145,7 @@ class zmqClient(SenderStrategy):
         self.poller.unregister(self.reqSocket)
         self.reqSocket.close(linger=0)
 
-        logger.info("I: reconnecting REQ socket to server")
+        self.logger.info("I: reconnecting REQ socket to server")
         self.reqSocket = self.context.socket(zmq.REQ)
         self._configure_client_socket(self.reqSocket)
         self.reqSocket.connect(f"tcp://{self.config.host}:{self.config.port}")

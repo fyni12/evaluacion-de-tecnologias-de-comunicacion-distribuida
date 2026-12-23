@@ -8,6 +8,8 @@ import java.util.concurrent.CountDownLatch;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import es.unileon.tfg.communications.cyclonedds.CycloneDDSPublisher;
+import es.unileon.tfg.communications.cyclonedds.CycloneDDSSubscriber;
 import es.unileon.tfg.communications.fastapi.FastApiReceiver;
 import es.unileon.tfg.communications.fastapi.FastApiSender;
 import es.unileon.tfg.communications.grpc.GRPCClient;

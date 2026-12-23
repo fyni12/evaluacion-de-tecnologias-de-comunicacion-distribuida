@@ -8,8 +8,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 import org.eclipse.cyclonedds.core.policy.Property;
 import org.eclipse.cyclonedds.omg.CyclonePolicyFactory;
 
@@ -32,7 +30,6 @@ import es.unileon.tfg.communications.strategies.enums.Capability;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
 
 public class CycloneDDSPublisher extends SenderStrategy {
-    private static final Logger LOGGER = LogManager.getLogger(CycloneDDSPublisher.class);
     private static final long MATCH_TIMEOUT_MS = 2000L;
     private DomainParticipant domainParticipant;
     private DomainParticipantFactory domainParticipantFactory;
@@ -252,9 +249,8 @@ public class CycloneDDSPublisher extends SenderStrategy {
     }
 
     @Override
-    public double start() throws Exception {
+    public void doStart() throws Exception {
         LOGGER.info("starting Cyclone DDS publisher ...");
-        long startNs = System.nanoTime();
 
         String targetHost = (this.config != null) ? this.config.getHost() : null;
         if (targetHost != null && !targetHost.isBlank() && System.getenv("CYCLONEDDS_URI") == null) {
@@ -276,10 +272,8 @@ public class CycloneDDSPublisher extends SenderStrategy {
         this.sharedTopic = domainParticipant.createTopic("VarPackageTopic", VarPackage.class);
 
         this.defaultWriterQos = buildWriterQosFromConfig();
-
-        long elapsedNs = System.nanoTime() - startNs;
         LOGGER.info("Cyclone DDS publisher started");
-        return elapsedNs / 1_000_000.0;
+
     }
 
     private void sendMsg(String dest, byte[] payload, int priority) throws Exception {
