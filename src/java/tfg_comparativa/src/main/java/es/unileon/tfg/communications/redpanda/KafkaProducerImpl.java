@@ -16,8 +16,6 @@ import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
@@ -26,7 +24,6 @@ import es.unileon.tfg.communications.strategies.enums.Reliability;
 
 public class KafkaProducerImpl extends SenderStrategy {
 
-    private static final Logger LOGGER = LogManager.getLogger(KafkaProducerImpl.class.getName());
     private final String broadcastTopic = "comms.broadcast";
     private final String multicastTopic = "comms.multicast.";
 
@@ -61,10 +58,9 @@ public class KafkaProducerImpl extends SenderStrategy {
     }
 
     @Override
-    public double start() throws Exception {
+    protected void doStart() throws Exception {
 
-        LOGGER.info("starting producer");
-        double start_ns = System.nanoTime();
+        LOGGER.info("starting kafka producer");
         Properties config = new Properties();
 
         config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG,
@@ -91,9 +87,7 @@ public class KafkaProducerImpl extends SenderStrategy {
         this.producer = new KafkaProducer<String, byte[]>(config);
         this.producer.partitionsFor("__consumer_offsets");
 
-        double duration_ns = System.nanoTime() - start_ns;
         LOGGER.info("producer de Kafka inicializado");
-        return duration_ns / 1_000_000.0; // tiempo en ms
 
     }
 

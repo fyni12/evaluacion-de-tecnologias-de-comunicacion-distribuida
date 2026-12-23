@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Callable, Optional, Dict, Any, Set, final
+import logging
 import time
 import struct
 
@@ -93,6 +94,9 @@ class SenderStrategy(ABC):
 
     def __init__(self, config: EndpointConfig):
         self.config = config
+        self.logger = logging.getLogger(
+            f"{type(self).__module__}.{type(self).__qualname__}"
+        )
         self._seq_counter = 0
 
     @property
@@ -101,12 +105,19 @@ class SenderStrategy(ABC):
         """Declara qué soporta nativamente esta tecnología para que el runner lo registre."""
         pass
 
-    @abstractmethod
     def start(self) -> float:
         """
         Inicializa conexiones, canales seguros (TLS/SASL) o streams persistentes.
         Retorna el tiempo en ms que costó establecer la sesión (Escenario 7).
         """
+        start_ns = time.perf_counter_ns()
+        self._do_start()
+        elapsed_ns = time.perf_counter_ns() - start_ns
+        return elapsed_ns / 1_000_000.0
+
+    @abstractmethod
+    def _do_start(self) -> None:
+        """Implementación específica de arranque en cada subclase."""
         pass
 
     def _wrap(self, payload: bytes, priority: int = 0) -> bytes:
