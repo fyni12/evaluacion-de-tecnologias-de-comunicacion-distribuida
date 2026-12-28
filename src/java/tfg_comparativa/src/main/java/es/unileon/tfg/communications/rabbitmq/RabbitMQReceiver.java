@@ -24,6 +24,7 @@ import org.apache.logging.log4j.Logger;
 
 public class RabbitMQReceiver extends ReceiverStrategy {
     private final String EXCHANGE_NAME = "PUBSUB_EXCHANGE";
+    private static final int MAX_PRIORITY = 255;
     private Environment environment;
     private Connection connection;
     private Consumer consumer;
@@ -58,14 +59,18 @@ public class RabbitMQReceiver extends ReceiverStrategy {
             boolean verifyHost = Boolean.parseBoolean(
                     this.config.getExtraParams().getOrDefault("rabbitMQVerifyHost", "true").toString());
 
-            builder.tls().hostnameVerification(verifyHost);
-
+            var tls = builder.tls().hostnameVerification(verifyHost);
+            javax.net.ssl.SSLContext sslContext = RabbitMQTlsSupport.buildContext(this.config);
+            if (sslContext != null) {
+                tls.sslContext(sslContext);
+            }
         }
         connection = builder.build();
 
         try (Management management = connection.management()) {
             management.exchange(EXCHANGE_NAME).type(Management.ExchangeType.TOPIC).autoDelete(false).declare();
-            QueueInfo queueinfo = management.queue("").autoDelete(true).exclusive(true).declare();
+            QueueInfo queueinfo = management.queue("").autoDelete(true).exclusive(true)
+                    .classic().maxPriority(MAX_PRIORITY).queue().declare();
 
             this.bindQueue(topology, topicOrGroup, EXCHANGE_NAME, queueinfo.name(), management);
             if (topology != Topology.BROADCAST)

@@ -123,6 +123,7 @@ class RabbitMQReceiver(ReceiverStrategy):
             queue = management.declare_queue(
                 ClassicQueueSpecification(
                     name=queue_name,
+                    max_priority=255,
                     is_auto_delete=True,
                     is_exclusive=True,
                     is_durable=False,
