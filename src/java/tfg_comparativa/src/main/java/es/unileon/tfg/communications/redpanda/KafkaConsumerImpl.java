@@ -1,5 +1,6 @@
 package es.unileon.tfg.communications.redpanda;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Properties;
@@ -8,9 +9,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.config.SslConfigs;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.logging.log4j.LogManager;
@@ -91,15 +93,10 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
 
         // Configuración SSL (Adaptado de librdkafka a Java Kafka Client)
         if (this.config.isUseEncryption()) {
-            props.put("security.protocol", "SSL");
-            if (this.config.getCaPath() != null) {
-                props.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, this.config.getCaPath());
-            }
-            if (this.config.getCertPath() != null) {
-                props.put(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, this.config.getCertPath());
-            }
-            if (this.config.getKeyPath() != null) {
-                props.put(SslConfigs.SSL_KEY_PASSWORD_CONFIG, this.config.getKeyPath());
+            try {
+                KafkaSslSupport.apply(props, this.config);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("No se pudieron leer los ficheros PEM de TLS", e);
             }
         }
 
@@ -127,33 +124,58 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
 
     }
 
-    private void pollLoop() throws Exception {
+    private void pollLoop() {
         try {
             while (!stopEvent.get()) {
                 ConsumerRecords<String, byte[]> records = this.consumer.poll(Duration.ofMillis(500));
-                records.forEach(record -> {
-                    MessageEnvelope message = MessageEnvelope.unpack(record.value());
-
-                    if (this.config.getReliability() == Reliability.NONE) {
-                        this.onMessage.accept(message);
-                    } else if (this.config.getReliability() == Reliability.AT_MOST_ONE) {
-                        this.syncCommitHandler();
-                        this.onMessage.accept(message);
-                    } else {
-                        this.onMessage.accept(message);
-                        this.syncCommitHandler();
+                for (ConsumerRecord<String, byte[]> record : records) {
+                    try {
+                        handleRecord(record);
+                    } catch (Exception e) {
+                        LOGGER.warn("Error procesando mensaje ({}): {}", this.config.getReliability(), e.toString());
                     }
-
-                });
-
+                }
             }
-
         } catch (Exception e) {
-            LOGGER.warn("pollLoop fallido cerrando consumidor");
-        } finally {
-            this.close();
+            if (!stopEvent.get()) {
+                LOGGER.warn("pollLoop fallido: {}", e.toString());
+            }
+        }
+    }
+
+    private void handleRecord(ConsumerRecord<String, byte[]> record) {
+        MessageEnvelope message = MessageEnvelope.unpack(record.value());
+
+        if (isExpired(record, message)) {
+            LOGGER.debug("mensaje descartado por TTL (seq={})", message.seqId());
+            if (this.config.getReliability() != Reliability.NONE) {
+                this.syncCommitHandler();
+            }
+            return;
         }
 
+        Reliability reliability = this.config.getReliability();
+        if (reliability == Reliability.NONE) {
+            this.onMessage.accept(message);
+        } else if (reliability == Reliability.AT_LEAST_ONE) {
+            this.onMessage.accept(message);
+            this.syncCommitHandler();
+        } else {
+            // AT_MOST_ONE and YES: commit before processing
+            this.syncCommitHandler();
+            this.onMessage.accept(message);
+        }
+    }
+
+    private boolean isExpired(ConsumerRecord<String, byte[]> record, MessageEnvelope message) {
+        Header header = record.headers().lastHeader(KafkaProducerImpl.TTL_HEADER);
+        if (header == null) {
+            return false;
+        }
+        long ttlMs = Long.parseLong(new String(header.value(), StandardCharsets.UTF_8));
+        java.time.Instant now = java.time.Instant.now();
+        long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
+        return (nowNs - message.timestampNs()) / 1_000_000L > ttlMs;
     }
 
     private boolean syncCommitHandler() {

@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 import uuid
 from typing import Callable, Optional
 
@@ -88,6 +89,12 @@ class KafkaConsumer(ReceiverStrategy):
             try:
                 envelope = MessageEnvelope.unpack(msg.value())
 
+                if self._is_expired(msg, envelope):
+                    logger.debug("Mensaje descartado por TTL (seq=%s)", envelope.seq_id)
+                    if delivery_mode != Reliability.NONE:
+                        self.consumer.commit(message=msg, asynchronous=False)
+                    continue
+
                 if delivery_mode == Reliability.AT_MOST_ONE or delivery_mode==Reliability.YES:
                     self.consumer.commit(message=msg, asynchronous=False)
                     self.on_message(envelope)
@@ -99,6 +106,14 @@ class KafkaConsumer(ReceiverStrategy):
 
             except Exception as e:
                 logger.exception("Error procesando mensaje (%s): %s", delivery_mode, e)
+
+    @staticmethod
+    def _is_expired(msg, envelope: MessageEnvelope) -> bool:
+        for key, value in msg.headers() or []:
+            if key == "ttl-ms" and value is not None:
+                age_ms = (time.time_ns() - envelope.timestamp_ns) / 1_000_000
+                return age_ms > int(value.decode("utf-8"))
+        return False
 
     def _do_close(self) -> None:
         self._stop_event.set()
