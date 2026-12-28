@@ -129,7 +129,9 @@ public class CycloneDDSSubscriber extends ReceiverStrategy {
 
     private DataReaderQos buildReaderQosFromConfig() {
         String reliabilityKind = "BEST_EFFORT_RELIABILITY_QOS";
-        String durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
+        String durabilityKind = (this.config != null && this.config.isPersistent())
+                ? "TRANSIENT_LOCAL_DURABILITY_QOS"
+                : "VOLATILE_DURABILITY_QOS";
 
         if (this.config != null) {
             Reliability reliability = this.config.getReliability();

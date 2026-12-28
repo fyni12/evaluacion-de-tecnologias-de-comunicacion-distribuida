@@ -44,10 +44,10 @@ class CycloneDDSSubscriber(ReceiverStrategy):
 
                 primary=self.config.extra_params.get("unicastName", "receiver-1")
             case Topology.MULTICAST:
-                if topicOrGroup==None or topicOrGroup.isspace: raise ValueError("topicOrGroup cant be None")
+                if topicOrGroup is None or not topicOrGroup.strip(): raise ValueError("topicOrGroup cant be None")
                 primary=f"multicast.{topicOrGroup}"
             case Topology.PUBSUB :
-                if topicOrGroup==None or topicOrGroup.isspace: raise ValueError("topicOrGroup cant be None")
+                if topicOrGroup is None or not topicOrGroup.strip(): raise ValueError("topicOrGroup cant be None")
                 primary=topicOrGroup
                 pass
 
@@ -79,7 +79,11 @@ class CycloneDDSSubscriber(ReceiverStrategy):
 
     def _build_reader_qos_from_config(self)->Qos:
         reliability= Policy.Reliability.BestEffort
-        durability=Policy.Durability.TransientLocal
+        durability = (
+            Policy.Durability.TransientLocal
+            if self.config is not None and self.config.persistent
+            else Policy.Durability.Volatile
+        )
         if self.config!=None:
             if(self.config.reliable==Reliability.AT_LEAST_ONE or self.config.reliable==Reliability.YES):
                 reliability=Policy.Reliability.Reliable(max_blocking_time=duration(seconds=10))
