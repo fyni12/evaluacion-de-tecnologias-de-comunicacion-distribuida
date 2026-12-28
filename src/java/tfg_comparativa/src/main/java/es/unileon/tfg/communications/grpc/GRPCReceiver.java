@@ -112,7 +112,7 @@ public class GRPCReceiver extends ReceiverStrategy {
                 if (topicOrGroup == null || topicOrGroup.isBlank()) {
                     throw new IllegalArgumentException("Se requiere 'topicOrGroup' para PUBSUB");
                 }
-                topics.add(topicOrGroup);
+                topics.add("topic." + topicOrGroup);
             }
         }
         if (topology != Topology.BROADCAST) {

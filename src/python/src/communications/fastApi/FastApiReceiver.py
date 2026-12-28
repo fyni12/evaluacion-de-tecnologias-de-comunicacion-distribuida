@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 class FastApiReceiver(ReceiverStrategy):
     BROADCAST_DIRECTION = "broadcast"
+    TOPIC_PREFIX = "topic."
+    MAX_MESSAGE_SIZE = 16 * 1024 * 1024
     RETRY_INTERVAL_SECONDS = 5.0
 
     def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]) -> None:
@@ -46,7 +48,7 @@ class FastApiReceiver(ReceiverStrategy):
             case Topology.PUBSUB:
                 if not topic_or_group:
                     raise ValueError("Se requiere 'topic_or_group' para topología PUBSUB")
-                result.append(f"{self.basedir}/subscribe/{topic_or_group}")
+                result.append(f"{self.basedir}/subscribe/{self.TOPIC_PREFIX}{topic_or_group}")
 
         if topology != Topology.BROADCAST:
             result.append(f"{self.basedir}/subscribe/{self.BROADCAST_DIRECTION}")
@@ -134,6 +136,7 @@ class FastApiReceiver(ReceiverStrategy):
                     uri,
                     ssl=self._ssl_context,
                     additional_headers=self._additional_headers,
+                    max_size=self.MAX_MESSAGE_SIZE,
                 )
                 self._websockets.append(ws)
                 logger.info("socket connected to the server at %s", uri)

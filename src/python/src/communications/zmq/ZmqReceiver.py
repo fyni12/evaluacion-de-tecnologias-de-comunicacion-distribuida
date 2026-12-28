@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import Callable, Optional
 import zmq
 
@@ -26,6 +27,9 @@ class zmqReceiver(ReceiverStrategy):
         self.pubsubSocket: Optional[zmq.Socket] = None
 
         self.poller: Optional[zmq.Poller] = None
+        self._loop_thread: Optional[threading.Thread] = None
+        self._multi_filter: Optional[bytes] = None
+        self._pubsub_filter: Optional[bytes] = None
 
     def _do_start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
         logger.info("starting receiver...")
@@ -59,14 +63,17 @@ class zmqReceiver(ReceiverStrategy):
         self.poller.register(self.pubsubSocket, zmq.POLLIN)
 
         if topology == Topology.MULTICAST and topic_or_group is not None:
+            self._multi_filter = topic_or_group.encode("utf-8")
             self.multiSocket.subscribe(topic_or_group)
         if topology == Topology.PUBSUB and topic_or_group is not None:
+            self._pubsub_filter = topic_or_group.encode("utf-8")
             self.pubsubSocket.subscribe(topic_or_group)
         self.broadcastSocket.subscribe("")
 
         self.running = True
         logger.info("receiver started")
-        self.loop()
+        self._loop_thread = threading.Thread(target=self.loop, name="zmq-receiver-loop", daemon=True)
+        self._loop_thread.start()
 
     def _configureReceiverSocket(self, socket: zmq.Socket) -> None:
         configureConnectSocket(socket, self.config)
@@ -100,7 +107,7 @@ class zmqReceiver(ReceiverStrategy):
 
                 # 1. Multicast (SUB): recibe [group, packed]
                 if socks.get(self.multiSocket) == zmq.POLLIN:
-                    self._receiveTopicFrameAndDispatch(self.multiSocket)
+                    self._receiveTopicFrameAndDispatch(self.multiSocket, self._multi_filter)
 
                 # 2. Broadcast (SUB): recibe [packed] (1 solo frame)
                 if socks.get(self.broadcastSocket) == zmq.POLLIN:
@@ -110,14 +117,17 @@ class zmqReceiver(ReceiverStrategy):
 
                 # 3. Pub/Sub (SUB): recibe [topic, packed]
                 if socks.get(self.pubsubSocket) == zmq.POLLIN:
-                    self._receiveTopicFrameAndDispatch(self.pubsubSocket)
+                    self._receiveTopicFrameAndDispatch(self.pubsubSocket, self._pubsub_filter)
         except Exception:
             logger.exception("Error en el bucle de recepción ZMQ")
         finally:
             self._closeResources()
 
-    def _receiveTopicFrameAndDispatch(self, subsocket: zmq.Socket) -> None:
+    def _receiveTopicFrameAndDispatch(self, subsocket: zmq.Socket, expected: Optional[bytes]) -> None:
         frames = subsocket.recv_multipart()
+        # SUB filtering is prefix-based; keep only exact topic/group matches
+        if expected is not None and frames[0] != expected:
+            return
         if len(frames) >= 2 and frames[1] is not None:
             self._dispatch(MessageEnvelope.unpack(frames[1]))
 
@@ -149,5 +159,8 @@ class zmqReceiver(ReceiverStrategy):
         logger.info("ZMQ receiver closed")
 
     def _do_close(self) -> None:
-        """Implementación específica de cierre en cada subclase."""
         self.running = False
+        thread = self._loop_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+        self._loop_thread = None

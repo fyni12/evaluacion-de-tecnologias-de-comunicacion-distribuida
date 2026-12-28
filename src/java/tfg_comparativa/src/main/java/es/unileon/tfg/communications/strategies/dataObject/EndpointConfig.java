@@ -46,7 +46,7 @@ public class EndpointConfig {
     public String getAuthToken() { return authToken; }
     public void setAuthToken(String authToken) { this.authToken = authToken; }
     public Reliability getReliability() { return reliable; }
-    public void setReliablability(Reliability reliable) { this.reliable = reliable; }
+    public void setReliability(Reliability reliable) { this.reliable = reliable; }
     public boolean isPersistent() { return persistent; }
     public void setPersistent(boolean persistent) { this.persistent = persistent; }
     public Integer getDefaultTtlMs() { return defaultTtlMs; }

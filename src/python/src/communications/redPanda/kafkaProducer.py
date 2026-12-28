@@ -20,7 +20,9 @@ class KafkaProducer(SenderStrategy):
     '''No se garantiza la entrega de los mensajes, pero es significativamente mas rapido'''
 
     _broadcastTopic = "comms.broadcast";
-    _multicastTopic = "comms.multicast.";
+    _multicastTopic = "comms.multicast."
+    # Kafka has no per-message TTL: the TTL travels in a header and the consumer drops expired records.
+    _TTL_HEADER = "ttl-ms"
     
     def __init__(self,config:EndpointConfig):
         super().__init__(config)
@@ -107,17 +109,18 @@ class KafkaProducer(SenderStrategy):
         
         packet = self._wrap(payload=payload, priority=priority)
 
+        headers = None
+        if self.config.default_ttl_ms is not None and self.config.default_ttl_ms > 0:
+            headers = [(self._TTL_HEADER, str(self.config.default_ttl_ms).encode("utf-8"))]
+
         try:
-            self.producer.produce(topic=topic, value=packet, key=None, callback=self._callback)
+            self.producer.produce(topic=topic, value=packet, key=None, headers=headers, callback=self._callback)
         except BufferError:
             self.logger.warning("Cola interna llena, vaciando y volviendo a intentar...")
             self.producer.poll(0.1)
-            self.producer.produce(topic=topic, value=packet, key=None, callback=self._callback)
+            self.producer.produce(topic=topic, value=packet, key=None, headers=headers, callback=self._callback)
 
-        if self.config.mode == TransmissionMode.UNARY:
-            self.flush(timeout=5.0)
-        else:
-            self.producer.poll(0)  
+        self.producer.poll(0)
 
     
 
@@ -133,8 +136,10 @@ class KafkaProducer(SenderStrategy):
 
 
     def close(self):
+        if self.producer is None:
+            return
         self.producer.flush(timeout=5.0)
-        self.producer=None
+        self.producer = None
 
     
     

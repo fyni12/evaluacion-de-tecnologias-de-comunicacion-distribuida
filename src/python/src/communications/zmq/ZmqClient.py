@@ -73,8 +73,8 @@ class zmqClient(SenderStrategy):
     def send_unicast(
         self,
         payload: bytes,
-        targetId: Optional[str] = None,
         priority: int = 0,
+        targetId: Optional[str] = None,
     ) -> None:
         if targetId is None:
             targetId = self.config.extra_params.get("targetId") or "receiver-1"

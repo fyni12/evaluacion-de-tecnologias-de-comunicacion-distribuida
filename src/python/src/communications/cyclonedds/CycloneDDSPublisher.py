@@ -32,9 +32,11 @@ class CycloneDDSPublisher (SenderStrategy):
             return {
                 Capability.UNICAST,
                 Capability.MULTICAST,
+                Capability.BROADCAST,
                 Capability.PUBSUB,
                 Capability.STREAMING,
                 Capability.NATIVE_ENCRYPTION,
+                Capability.PERSISTENCE,
                 Capability.QOS_TTL
                 }
     
@@ -104,7 +106,11 @@ class CycloneDDSPublisher (SenderStrategy):
 
         def _build_writer_qos_from_config(self) -> Qos:
             reliability = Policy.Reliability.BestEffort
-            durability = Policy.Durability.TransientLocal
+            durability = (
+                Policy.Durability.TransientLocal
+                if self.config is not None and self.config.persistent
+                else Policy.Durability.Volatile
+            )
             policies = [durability, self._build_history_policy_from_config()]
 
             if self.config is not None:
@@ -201,9 +207,9 @@ class CycloneDDSPublisher (SenderStrategy):
             self._get_data_writer(dest).write(msg)
 
         def send_unicast(self, payload: bytes, priority: int = 0) -> None:
-            if self.config!=None and self.config.extra_params!=None:
-                receiver= self.config.extra_params.get("unicastName", "receiver-1")
-                self.sendMsg(receiver, payload=payload, priority=priority)
+            extra = self.config.extra_params if self.config is not None else None
+            receiver = extra.get("unicastName", "receiver-1") if extra else "receiver-1"
+            self.sendMsg(receiver, payload=payload, priority=priority)
             
     
         def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:

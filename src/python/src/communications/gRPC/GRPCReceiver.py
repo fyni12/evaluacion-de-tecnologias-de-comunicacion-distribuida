@@ -58,7 +58,7 @@ class GRPCReceiver(ReceiverStrategy):
             case Topology.PUBSUB:
                 if not topic_or_group or not topic_or_group.strip():
                     raise ValueError("Se requiere 'topic_or_group' para topología PUBSUB")
-                topics.append(topic_or_group)
+                topics.append(f"topic.{topic_or_group}")
 
         if topology != Topology.BROADCAST:
             topics.append(self.BROADCAST_DIRECTION)

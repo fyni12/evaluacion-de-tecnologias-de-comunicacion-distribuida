@@ -176,7 +176,8 @@ public class GRPCClient extends SenderStrategy {
 
         synchronized (streamLock) {
             if (requestObserver == null) {
-                throw new IllegalStateException("El stream de envío gRPC está cerrado");
+                // flush() half-closes the stream; reopen it lazily so the sender stays usable
+                openStreamLocked();
             }
             if (streamDoneFuture != null && streamDoneFuture.isCompletedExceptionally()) {
                 try {
@@ -212,7 +213,7 @@ public class GRPCClient extends SenderStrategy {
 
     @Override
     public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        sendEnvelope(payload, topic, priority);
+        sendEnvelope(payload, "topic." + topic, priority);
     }
 
     @Override

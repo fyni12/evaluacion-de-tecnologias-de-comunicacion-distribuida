@@ -7,13 +7,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
-import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 
@@ -26,6 +24,8 @@ public class KafkaProducerImpl extends SenderStrategy {
 
     private final String broadcastTopic = "comms.broadcast";
     private final String multicastTopic = "comms.multicast.";
+    // Kafka has no per-message TTL: the TTL travels in a header and the consumer drops expired records.
+    static final String TTL_HEADER = "ttl-ms";
 
     private KafkaProducer<String, byte[]> producer;
 
@@ -33,8 +33,8 @@ public class KafkaProducerImpl extends SenderStrategy {
         public void onCompletion(RecordMetadata metadata, Exception e) {
             if (e != null) {
                 // TODO AÑADIR MARCA DE PERDIDA DE MENSAJE
-                LOGGER.warn(String.format("mensaje perdido topic %s| paritition %s \nerror: %s", metadata.topic(),
-                        metadata.partition(), e));
+                LOGGER.warn("mensaje perdido (metadata topic: {}) error: {}",
+                        metadata != null ? metadata.topic() : "desconocido", e.toString());
             } else {
                 LOGGER.debug(String.format("mensaje entregado al topic %s", metadata.topic()));
             }
@@ -50,6 +50,7 @@ public class KafkaProducerImpl extends SenderStrategy {
     public Set<Capability> getCapabilities() {
         return Set.of(
                 Capability.BROADCAST,
+                Capability.MULTICAST,
                 Capability.PUBSUB,
                 Capability.STREAMING,
                 Capability.PERSISTENCE,
@@ -73,13 +74,7 @@ public class KafkaProducerImpl extends SenderStrategy {
         config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 5000);
 
         if (this.config.isUseEncryption()) {
-            config.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, "SSL");
-            if (!this.config.getCaPath().isBlank())
-                config.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, this.config.getCaPath());
-            if (!this.config.getCertPath().isBlank())
-                config.put(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, this.config.getCertPath());
-            if (!this.config.getKeyPath().isBlank())
-                config.put(SslConfigs.SSL_KEY_PASSWORD_CONFIG, this.config.getKeyPath());
+            KafkaSslSupport.apply(config, this.config);
         }
 
         config.putAll(this.config.getExtraParams());
@@ -118,6 +113,10 @@ public class KafkaProducerImpl extends SenderStrategy {
 
         byte[] packet = this.wrap(payload, priority);
         final ProducerRecord<String, byte[]> record = new ProducerRecord<String, byte[]>(topic, packet);
+        Integer ttlMs = this.config.getDefaultTtlMs();
+        if (ttlMs != null && ttlMs > 0) {
+            record.headers().add(TTL_HEADER, Long.toString(ttlMs).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
 
         try {
             this.producer.send(record, this.callback);
@@ -142,7 +141,11 @@ public class KafkaProducerImpl extends SenderStrategy {
 
     @Override
     public void close() throws Exception {
+        if (this.producer == null) {
+            return;
+        }
         this.flush(5);
+        this.producer.close(java.time.Duration.ofSeconds(5));
         this.producer = null;
     }
 

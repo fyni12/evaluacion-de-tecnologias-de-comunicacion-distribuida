@@ -49,9 +49,11 @@ public class CycloneDDSPublisher extends SenderStrategy {
         return Set.of(
                 Capability.UNICAST,
                 Capability.MULTICAST,
+                Capability.BROADCAST,
                 Capability.PUBSUB,
                 Capability.STREAMING,
                 Capability.NATIVE_ENCRYPTION,
+                Capability.PERSISTENCE,
                 Capability.QOS_TTL);
     }
 
@@ -74,15 +76,18 @@ public class CycloneDDSPublisher extends SenderStrategy {
     }
 
     private DataWriter<VarPackage> getDataWriter(String partitionName) {
-        return partitionWriters.computeIfAbsent(partitionName, pName -> {
-            PublisherQos pubQos = this.domainParticipant.getDefaultPublisherQos()
-                    .withPolicy(policyFactory.Partition().withName(List.of(pName)));
-            Publisher partitionPublisher = this.domainParticipant.createPublisher(pubQos);
+        DataWriter<VarPackage> existing = partitionWriters.get(partitionName);
+        if (existing != null) {
+            return existing;
+        }
+        PublisherQos pubQos = this.domainParticipant.getDefaultPublisherQos()
+                .withPolicy(policyFactory.Partition().withName(List.of(partitionName)));
+        Publisher partitionPublisher = this.domainParticipant.createPublisher(pubQos);
 
-            DataWriter<VarPackage> writer = partitionPublisher.createDataWriter(sharedTopic, defaultWriterQos);
-            waitForMatch(writer, pName);
-            return writer;
-        });
+        DataWriter<VarPackage> writer = partitionPublisher.createDataWriter(sharedTopic, defaultWriterQos);
+        waitForMatch(writer, partitionName);
+        DataWriter<VarPackage> previous = partitionWriters.putIfAbsent(partitionName, writer);
+        return previous != null ? previous : writer;
     }
 
     private String buildHistoryXmlFromConfig() {
@@ -133,7 +138,9 @@ public class CycloneDDSPublisher extends SenderStrategy {
                         <reliability>
                           <kind>BEST_EFFORT_RELIABILITY_QOS</kind>
                         </reliability>""";
-        String durabilityKind = "TRANSIENT_LOCAL_DURABILITY_QOS";
+        String durabilityKind = (this.config != null && this.config.isPersistent())
+                ? "TRANSIENT_LOCAL_DURABILITY_QOS"
+                : "VOLATILE_DURABILITY_QOS";
         String lifespanXml = "";
 
         if (this.config != null) {

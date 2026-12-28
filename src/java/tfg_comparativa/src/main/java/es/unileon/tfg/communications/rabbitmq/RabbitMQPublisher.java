@@ -103,8 +103,11 @@ public class RabbitMQPublisher extends SenderStrategy {
             boolean verifyHost = Boolean.parseBoolean(
                     this.config.getExtraParams().getOrDefault("rabbitMQVerifyHost", "true").toString());
 
-            builder.tls().hostnameVerification(verifyHost);
-
+            var tls = builder.tls().hostnameVerification(verifyHost);
+            javax.net.ssl.SSLContext sslContext = RabbitMQTlsSupport.buildContext(this.config);
+            if (sslContext != null) {
+                tls.sslContext(sslContext);
+            }
         }
         connection = builder.build();
 
