@@ -27,6 +27,7 @@ def run_server(
     cert_path: str | None,
     key_path: str | None,
     ca_path: str | None,
+    auth_token: str | None = None,
 ) -> None:
     server = FastApiServer(
         host=host,
@@ -35,6 +36,7 @@ def run_server(
         cert_path=cert_path,
         key_path=key_path,
         ca_path=ca_path,
+        auth_token=auth_token,
     )
     scheme = "https" if use_encryption else "http"
     print(f"[SERVER] FastAPI escuchando en {scheme}://{host}:{port} (Ctrl+C para detener)...")
@@ -157,6 +159,7 @@ def main() -> None:
     parser.add_argument("--cert", default=None, help="Ruta al certificado PEM")
     parser.add_argument("--key", default=None, help="Ruta a la clave privada PEM")
     parser.add_argument("--ca", default=None, help="Ruta al certificado CA PEM")
+    parser.add_argument("--auth-token", default=None, help="Token Bearer (el servidor lo valida si se configura)")
 
     args = parser.parse_args()
 
@@ -174,6 +177,7 @@ def main() -> None:
             cert_path=args.cert,
             key_path=args.key,
             ca_path=args.ca,
+            auth_token=args.auth_token,
         )
         return
 
@@ -186,6 +190,7 @@ def main() -> None:
         cert_path=args.cert,
         key_path=args.key,
         ca_path=args.ca,
+        auth_token=args.auth_token,
         extra_params={"unicastName": args.unicast_name},
     )
 

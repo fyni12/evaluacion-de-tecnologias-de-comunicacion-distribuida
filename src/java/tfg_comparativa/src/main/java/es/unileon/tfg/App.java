@@ -55,7 +55,7 @@ public class App {
         int historyDepth = (args.length > 5) ? Integer.parseInt(args[5]) : 10;
 
         EndpointConfig config = new EndpointConfig(null, 0);
-        config.setReliablability(Reliability.YES);
+        config.setReliability(Reliability.YES);
         config.setPersistent(true);
         config.getExtraParams().put("unicastName", "receiver-1");
         config.getExtraParams().put("historyKind", "keep_all".equals(historyMode) ? "KEEP_ALL" : "KEEP_LAST");
