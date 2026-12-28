@@ -3,17 +3,16 @@ package es.unileon.tfg.communications.grpc;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import es.unileon.tfg.communications.grpc.GrpcTestServiceGrpc.GrpcTestServiceStub;
+import es.unileon.tfg.communications.grpc.GrpcTestServiceGrpc.GrpcTestServiceBlockingStub;
 import es.unileon.tfg.communications.grpc.Test.Subscription;
 import es.unileon.tfg.communications.grpc.Test.VarPackageEnvelope;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
@@ -27,9 +26,10 @@ import io.grpc.InsecureChannelCredentials;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.TlsChannelCredentials;
 import io.grpc.stub.MetadataUtils;
-import io.grpc.stub.StreamObserver;
 
 public class GRPCReceiver extends ReceiverStrategy {
 
@@ -41,14 +41,12 @@ public class GRPCReceiver extends ReceiverStrategy {
     private static final Logger LOGGER = LogManager.getLogger(GRPCReceiver.class);
 
     private final Object lock = new Object();
-    private final Object messageLock = new Object();
 
     private ManagedChannel channel;
-    private GrpcTestServiceStub asyncStub;
-    private ScheduledExecutorService scheduler;
-    private Subscription subscriptionRequest;
+    private GrpcTestServiceBlockingStub blockingStub;
     private Context.CancellableContext activeContext;
-    private boolean active;
+    private Thread listenerThread;
+    private volatile boolean active;
 
     public GRPCReceiver(EndpointConfig config, Consumer<MessageEnvelope> onMessage) {
         super(config, onMessage);
@@ -62,7 +60,7 @@ public class GRPCReceiver extends ReceiverStrategy {
             }
 
             List<String> topics = buildTopics(topology, topicOrGroup);
-            this.subscriptionRequest = Subscription.newBuilder()
+            Subscription subscription = Subscription.newBuilder()
                     .addAllTopics(topics)
                     .build();
 
@@ -78,28 +76,22 @@ public class GRPCReceiver extends ReceiverStrategy {
 
             this.channel = channelBuilder.build();
 
-            GrpcTestServiceStub stub = GrpcTestServiceGrpc.newStub(this.channel);
+            GrpcTestServiceBlockingStub stub = GrpcTestServiceGrpc.newBlockingStub(this.channel);
             String token = config.getAuthToken();
             if (token != null && !token.isBlank()) {
                 Metadata headers = new Metadata();
                 headers.put(AUTHORIZATION_KEY, "Bearer " + token);
                 stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
             }
-            this.asyncStub = stub;
-
-            this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "GRPCReceiver-reconnect");
-                thread.setDaemon(true);
-                return thread;
-            });
+            this.blockingStub = stub;
 
             this.active = true;
-            try {
-                connectLocked();
-            } catch (RuntimeException e) {
-                doClose();
-                throw e;
-            }
+            this.listenerThread = new Thread(
+                    () -> listenLoop(subscription),
+                    "GRPCReceiver-listener"
+            );
+            this.listenerThread.setDaemon(true);
+            this.listenerThread.start();
             LOGGER.info("gRPC Receiver started (topics: {})", topics);
         }
     }
@@ -165,83 +157,62 @@ public class GRPCReceiver extends ReceiverStrategy {
         return Map.of("methodConfig", List.of(methodConfig));
     }
 
-    private void connect() {
-        synchronized (lock) {
-            connectLocked();
-        }
-    }
-
-    private void connectLocked() {
-        if (!active || asyncStub == null || subscriptionRequest == null) {
-            return;
-        }
-        if (activeContext != null) {
-            activeContext.cancel(null);
-            activeContext = null;
-        }
-
-        Context.CancellableContext callContext = Context.current().withCancellation();
-        activeContext = callContext;
-
-        StreamObserver<VarPackageEnvelope> observer = new StreamObserver<>() {
-            @Override
-            public void onNext(VarPackageEnvelope envelope) {
-                synchronized (messageLock) {
-                    synchronized (lock) {
-                        if (!active || activeContext != callContext) {
-                            return;
-                        }
-                    }
-                    try {
-                        byte[] raw = envelope.getData().getData().toByteArray();
-                        onMessage.accept(MessageEnvelope.unpack(raw));
-                    } catch (RuntimeException e) {
-                        synchronized (lock) {
-                            active = false;
-                            if (activeContext == callContext) {
-                                activeContext = null;
-                            }
-                        }
-                        callContext.cancel(e);
-                        LOGGER.error("Error procesando mensaje gRPC; suscripción detenida", e);
-                    }
+    private void listenLoop(Subscription subscription) {
+        while (active && !Thread.currentThread().isInterrupted()) {
+            GrpcTestServiceBlockingStub stub;
+            Context.CancellableContext callContext = Context.current().withCancellation();
+            synchronized (lock) {
+                if (!active || blockingStub == null) {
+                    callContext.cancel(null);
+                    break;
                 }
+                stub = blockingStub;
+                activeContext = callContext;
             }
 
-            @Override
-            public void onError(Throwable t) {
-                synchronized (lock) {
-                    if (!active || activeContext != callContext) {
-                        return;
+            try {
+                Iterator<VarPackageEnvelope> iterator = callContext.call(() -> stub.subscribe(subscription));
+                while (active && iterator.hasNext()) {
+                    VarPackageEnvelope envelope = iterator.next();
+                    if (!active) {
+                        break;
                     }
+                    byte[] raw = envelope.getData().getData().toByteArray();
+                    onMessage.accept(MessageEnvelope.unpack(raw));
+                }
+                if (active) {
+                    LOGGER.info("Stream gRPC cerrado por el servidor; reintentando en {} segundos",
+                            RETRY_INTERVAL_SECONDS);
+                }
+            } catch (StatusRuntimeException e) {
+                if (!active && e.getStatus().getCode() == Status.Code.CANCELLED) {
+                    break;
                 }
                 LOGGER.warn("Stream gRPC desconectado ({}); reintentando en {} segundos",
-                        t.getMessage(), RETRY_INTERVAL_SECONDS);
-                scheduleReconnect(callContext);
-            }
-
-            @Override
-            public void onCompleted() {
+                        e.getMessage(), RETRY_INTERVAL_SECONDS);
+            } catch (Exception e) {
+                if (!active) {
+                    break;
+                }
+                active = false;
+                LOGGER.error("Error procesando mensaje gRPC; suscripción detenida", e);
+                break;
+            } finally {
                 synchronized (lock) {
-                    if (!active || activeContext != callContext) {
-                        return;
+                    if (activeContext == callContext) {
+                        activeContext = null;
                     }
                 }
-                LOGGER.info("Stream gRPC cerrado por el servidor; reintentando en {} segundos",
-                        RETRY_INTERVAL_SECONDS);
-                scheduleReconnect(callContext);
+                callContext.cancel(null);
             }
-        };
 
-        callContext.run(() -> asyncStub.subscribe(subscriptionRequest, observer));
-    }
-
-    private void scheduleReconnect(Context.CancellableContext finishedContext) {
-        synchronized (lock) {
-            if (active && activeContext == finishedContext && scheduler != null && !scheduler.isShutdown()) {
-                activeContext = null;
-                finishedContext.cancel(null);
-                scheduler.schedule(this::connect, RETRY_INTERVAL_SECONDS, TimeUnit.SECONDS);
+            if (active) {
+                try {
+                    TimeUnit.SECONDS.sleep(RETRY_INTERVAL_SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
         }
     }
@@ -249,26 +220,32 @@ public class GRPCReceiver extends ReceiverStrategy {
     @Override
     public void doClose() throws Exception {
         ManagedChannel channelToClose;
+        Thread threadToJoin;
         synchronized (lock) {
             active = false;
             if (activeContext != null) {
                 activeContext.cancel(null);
                 activeContext = null;
             }
-            if (scheduler != null) {
-                scheduler.shutdownNow();
-                scheduler = null;
-            }
-            asyncStub = null;
-            subscriptionRequest = null;
+            blockingStub = null;
             channelToClose = channel;
             channel = null;
+            threadToJoin = listenerThread;
+            listenerThread = null;
         }
 
         if (channelToClose != null && !channelToClose.isShutdown()) {
             channelToClose.shutdown();
             if (!channelToClose.awaitTermination(5, TimeUnit.SECONDS)) {
                 channelToClose.shutdownNow();
+            }
+        }
+
+        if (threadToJoin != null && threadToJoin.isAlive()) {
+            threadToJoin.interrupt();
+            threadToJoin.join(5000);
+            if (threadToJoin.isAlive()) {
+                LOGGER.warn("El hilo de GRPCReceiver no se detuvo en 5 segundos");
             }
         }
     }
