@@ -63,6 +63,11 @@ docker run --name {containername} -p {puerto host}:{puerto contenedor} -e PORT="
 |HOST|hosts que permite la maquina|
 |PORT|puerto en el que se espera que corra la maquina|
 
+# Seguridad
+
+toda la informacion referente a la generacion de certificados se encuentra en ``./security``
+
+
 
 
 
