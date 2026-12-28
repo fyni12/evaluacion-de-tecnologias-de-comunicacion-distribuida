@@ -42,3 +42,7 @@ target/
 # CycloneDDS: ignorar todo excepto archivos .py
 src/python/src/communications/cyclonedds/**
 !src/python/src/communications/cyclonedds/*.py
+
+# Generated audit reports (e.g. doctor skill)
+reports/
+

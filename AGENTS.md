@@ -1,0 +1,83 @@
+# AGENTS.md
+
+Repository-wide instructions for AI coding agents (compatible with Gemini / Antigravity and GitHub Copilot).
+
+## Project Overview
+
+Undergraduate thesis (TFG) benchmarking and comparing **six distributed communication technologies** implemented symmetrically in **Java 21 (Maven)** and **Python 3.13**, with broker/runtime infrastructure managed via **Docker**:
+
+- **gRPC** (Protobuf streaming — `io.grpc` / `grpcio`)
+- **Redpanda** (Kafka API — `kafka-clients` / `confluent_kafka`)
+- **RabbitMQ** (AMQP 1.0 — `amqp-client` / `rabbitmq-amqp-python-client`)
+- **ZeroMQ** (`jeromq` / `pyzmq`)
+- **Cyclone DDS** (Eclipse CycloneDDS + IDL — Java & Python)
+- **FastAPI** (HTTP + WebSocket + TLS/mTLS — FastAPI/Uvicorn server, Python & Java/OkHttp clients)
+
+## Repository Structure
+
+```text
+.
+├── AGENTS.md                        # Always-on repository rules
+├── .agents/skills/                  # On-demand step-by-step workflow skills
+└── src/
+    ├── docker/                      # Dockerfiles & broker configs (base, cyclonedds, grpc, rabbitMQ, redpanda)
+    ├── idl/                         # Shared CycloneDDS IDL schemas (test.idl)
+    ├── proto/                       # Shared Protobuf / gRPC schemas (test.proto)
+    ├── java/tfg_comparativa/        # Maven project (es.unileon.tfg)
+    │   ├── pom.xml
+    │   └── src/main/java/es/unileon/tfg/communications/
+    │       ├── strategies/          # SenderStrategy, ReceiverStrategy, MessageEnvelope, EndpointConfig, enums
+    │       └── <tech>/              # cyclonedds, fastapi, grpc, rabbitmq, redpanda, zmq
+    └── python/
+        ├── requirements.txt
+        ├── codegen.py               # Generates Python Protobuf/gRPC & CycloneDDS IDL stubs
+        └── src/communications/
+            ├── Strategies.py        # Python SenderStrategy & ReceiverStrategy ABCs
+            └── <tech>/              # cyclonedds, fastApi, gRPC, rabbitmq, redPanda, zmq
+```
+
+## Common Commands
+
+- **Java / Maven** (run inside `src/java/tfg_comparativa`):
+  - Compile & generate Protobuf/IDL sources: `mvn compile`
+  - Run unit tests: `mvn test`
+  - Run entrypoint (`App.java`): `mvn exec:java -Dexec.args="<args>"`
+- **Python** (run inside `src/python`):
+  - Install dependencies: `pip install -r requirements.txt`
+  - Regenerate Protobuf & CycloneDDS IDL stubs: `python codegen.py`
+  - Run entrypoint: `python src/main.py <server|producer|consumer> [options]`
+- **Docker** (run from repository root; only when explicitly requested):
+  - Build image: `docker build -t <image-name> src/docker/<tech>` (use `-f src/docker/cyclonedds/dockerfile` on case-sensitive filesystems)
+  - Run container: `docker run --name <name> -p <host_port>:<container_port> -e PORT="<port>" -e HOST="<host>" <image-name>`
+
+## Architecture, Interoperability & Experimental Rigor
+
+- **Strategy parity:** Keep `SenderStrategy` and `ReceiverStrategy` contracts aligned across Java (`src/java/tfg_comparativa/.../strategies/`) and Python (`src/python/src/communications/Strategies.py`).
+- **Java ↔ Python interoperability:** Do **not** alter the 20-byte big-endian binary `MessageEnvelope` header (`!QQI`: `uint64 seq_id`, `uint64 timestamp_ns`, `uint32 priority` + raw payload) or shared schemas in `src/proto/` and `src/idl/` without explicit approval.
+- **Schema regeneration:** Whenever approved changes are made to `src/proto/` or `src/idl/`, regenerate stubs in **both** stacks (`mvn compile` for Java and `python codegen.py` for Python).
+- **TFG fairness & reproducibility:** Preserve identical payloads, metrics, and measurement methodology across all technologies so benchmark results remain strictly comparable. Never change benchmark methodology or result/metric formats without explicit approval.
+
+## Coding Conventions
+
+- **Language:** Write all **new or modified** code, identifiers, comments, docstrings, documentation, and commit messages in **English**. Do not mass-translate untouched legacy files.
+- **Java:**
+  - Use **Log4j2** (`org.apache.logging.log4j`) for logging; do not use `System.out.println`.
+  - Respect the `AutoCloseable` lifecycle in all communication strategies.
+- **Python:**
+  - Use **type hints** consistently across functions, methods, and classes.
+  - Respect the context manager (`__enter__` / `__exit__`) lifecycle in all communication strategies.
+
+## Verification & Git Policy
+
+- **Verification:** After editing code, compile and run fast unit tests (e.g., `mvn compile` and `mvn test` for Java changes). **Never** run full benchmarks or start/build Docker containers unless explicitly requested by the user.
+- **Git:** Never run `git commit` or `git push` autonomously. When asked to commit, use **Conventional Commits** in English (e.g., `feat:`, `fix:`, `docs:`, `refactor:`, `test:`).
+
+## Restrictions (Do Not)
+
+- **Dependencies:** Do not add, remove, or upgrade dependencies in `pom.xml`, `requirements.txt`, or Dockerfiles without asking first.
+- **Generated files:** Never manually edit autogenerated code:
+  - `src/java/tfg_comparativa/target/` (including `target/generated-sources/protobuf/` and `target/generated-sources/cyclonedds/`)
+  - `src/python/src/communications/gRPC/*_pb2.py`, `*_pb2_grpc.py`, `*_pb2.pyi`
+  - Generated CycloneDDS IDL modules under `src/python/src/communications/cyclonedds/`
+- **Infrastructure:** Do not modify Dockerfiles or broker configurations under `src/docker/` without asking first.
+- **Tooling & secrets:** Do not edit `.github/modernize/` or commit/modify certificates, keys, or `.env` files (`*.pem`, `*.key`, `.env`).
