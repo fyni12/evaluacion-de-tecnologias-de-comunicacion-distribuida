@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 import ssl
 import threading
@@ -25,6 +26,7 @@ class FastApiServer:
         cert_path: Optional[str] = None,
         key_path: Optional[str] = None,
         ca_path: Optional[str] = None,
+        auth_token: Optional[str] = None,
     ) -> None:
         if use_encryption:
             if not cert_path or not key_path:
@@ -41,6 +43,7 @@ class FastApiServer:
         self.cert_path = cert_path
         self.key_path = key_path
         self.ca_path = ca_path
+        self.auth_token = auth_token.strip() if auth_token and auth_token.strip() else None
         self.app = FastAPI()
         self._server: Optional[uvicorn.Server] = None
         self._thread: Optional[threading.Thread] = None
@@ -96,9 +99,19 @@ class FastApiServer:
         elif entry is websocket:
             self.websockets.pop(name, None)
 
+    def _is_authorized(self, authorization: Optional[str]) -> bool:
+        if self.auth_token is None:
+            return True
+        expected = f"Bearer {self.auth_token}"
+        return authorization is not None and hmac.compare_digest(authorization, expected)
+
     def _setup_routes(self) -> None:
         @self.app.websocket("/subscribe/{ws_name}")
         async def subscribe(websocket: WebSocket, ws_name: str) -> None:
+            if not self._is_authorized(websocket.headers.get("authorization")):
+                logger.warning("Rejected WebSocket '%s': invalid or missing token", ws_name)
+                await websocket.close(code=1008)
+                return
             await websocket.accept()
             try:
                 if "." not in ws_name and ws_name != self.BROADCAST_DIRECTION:
@@ -129,6 +142,9 @@ class FastApiServer:
 
         @self.app.post("/send/{receiver_direction}")
         async def forward(receiver_direction: str, req: Request) -> dict[str, str]:
+            if not self._is_authorized(req.headers.get("authorization")):
+                raise HTTPException(status_code=401, detail="Invalid or missing token")
+
             body = await req.body()
 
             if len(body) < MessageEnvelope.HEADER_SIZE:
