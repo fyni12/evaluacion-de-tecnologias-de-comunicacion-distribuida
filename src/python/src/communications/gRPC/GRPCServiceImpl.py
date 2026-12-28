@@ -1,122 +1,179 @@
 import logging
 import queue
+import sys
 import threading
-from typing import Callable, Dict, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Optional
 
 import grpc
 
+_GRPC_DIR = str(Path(__file__).resolve().parent)
+if _GRPC_DIR not in sys.path:
+    sys.path.insert(0, _GRPC_DIR)
+
 import test_pb2
 import test_pb2_grpc
-from src.communications.Strategies import MessageEnvelope
+from communications.Strategies import MessageEnvelope
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass(eq=False)
+class _Subscriber:
+    context: grpc.ServicerContext
+    message_queue: "queue.Queue[Optional[test_pb2.VarPackageEnvelope]]" = field(
+        default_factory=queue.Queue
+    )
+    topics: set[str] = field(default_factory=set)
+    closed: bool = False
+
+
 class GrpcServicerImp(test_pb2_grpc.GrpcTestServiceServicer):
-    """Implementación del contrato definido en test.proto."""
+    """Broker gRPC puro acorde al contrato definido en test.proto."""
 
-    BROADCAST_TARGET = "ALL"
+    BROADCAST_DIRECTION = "broadcast"
 
-    def __init__(self, on_message: Callable[[MessageEnvelope], None]):
-        self.on_message = on_message
-        self._forward_map: Dict[str, queue.Queue[test_pb2.VarPackage]] = {}
+    def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._topic_subscribers: dict[str, set[_Subscriber]] = {}
+        self._all_subscribers: set[_Subscriber] = set()
 
-    def unidirectionalRPC(
-        self, request: test_pb2.VarPackage, context: grpc.ServicerContext
-    ) -> test_pb2.EmptyMsg:
-        try:
-            envelope = MessageEnvelope.unpack(request.data)
-            self.on_message(envelope)
-            return test_pb2.EmptyMsg()
-        except Exception as e:
-            logger.exception("Error procesando unidirectionalRPC")
-            context.abort(grpc.StatusCode.INTERNAL, str(e))
+    @classmethod
+    def _is_unicast_topic(cls, topic: str) -> bool:
+        return "." not in topic and topic != cls.BROADCAST_DIRECTION
 
-    def clientStreamingRPC(
-        self,
-        request_iterator: Iterator[test_pb2.VarPackage],
-        context: grpc.ServicerContext,
-    ) -> test_pb2.VarPackage:
-        received_count = 0
-        try:
-            for request in request_iterator:
-                envelope = MessageEnvelope.unpack(request.data)
-                self.on_message(envelope)
-                received_count += 1
-            return test_pb2.VarPackage(data=f"ACK:{received_count}".encode("utf-8"))
-        except Exception as e:
-            logger.exception("Error procesando clientStreamingRPC")
-            context.abort(grpc.StatusCode.INTERNAL, str(e))
+    def _remove_subscriber_locked(self, subscriber: _Subscriber) -> set[str]:
+        if subscriber not in self._all_subscribers:
+            return set()
+        self._all_subscribers.remove(subscriber)
+        removed_topics = set(subscriber.topics)
+        for topic in removed_topics:
+            members = self._topic_subscribers.get(topic)
+            if members is not None:
+                members.discard(subscriber)
+                if not members:
+                    self._topic_subscribers.pop(topic, None)
+        subscriber.topics.clear()
+        subscriber.closed = True
+        return removed_topics
+
+    def _remove_subscriber(self, subscriber: _Subscriber) -> None:
+        with self._lock:
+            removed_topics = self._remove_subscriber_locked(subscriber)
+        if removed_topics:
+            subscriber.message_queue.put(None)
+            logger.info("Suscriptor gRPC desconectado de topics %s", sorted(removed_topics))
 
     def subscribe(
-        self, request: test_pb2.Suscription, context: grpc.ServicerContext
-    ) -> Iterator[test_pb2.VarPackage]:
-        host = request.id
-        client_queue: queue.Queue[test_pb2.VarPackage] = queue.Queue()
+        self,
+        request: test_pb2.Subscription,
+        context: grpc.ServicerContext,
+    ) -> Iterator[test_pb2.VarPackageEnvelope]:
+        raw_topics = list(request.topics)
+        if not raw_topics:
+            context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "Subscription must include at least one topic",
+            )
 
+        topics: list[str] = []
+        seen: set[str] = set()
+        for topic in raw_topics:
+            if not topic or not topic.strip():
+                context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    "Subscription topics must not be blank",
+                )
+            if topic not in seen:
+                seen.add(topic)
+                topics.append(topic)
+
+        subscriber = _Subscriber(context=context, topics=set(topics))
+        context.add_callback(lambda: self._remove_subscriber(subscriber))
+
+        replaced_subscribers: list[_Subscriber] = []
         with self._lock:
-            self._forward_map[host] = client_queue
-        logger.info("Cliente suscrito: %s", host)
+            if not context.is_active():
+                return
+
+            for topic in topics:
+                if self._is_unicast_topic(topic):
+                    existing = self._topic_subscribers.get(topic)
+                    if existing:
+                        for previous in list(existing):
+                            if previous is not subscriber:
+                                self._remove_subscriber_locked(previous)
+                                replaced_subscribers.append(previous)
+                    self._topic_subscribers[topic] = {subscriber}
+                else:
+                    self._topic_subscribers.setdefault(topic, set()).add(subscriber)
+
+            self._all_subscribers.add(subscriber)
+
+        for previous in replaced_subscribers:
+            previous.message_queue.put(None)
+            logger.info("Previous unicast receiver replaced; closing previous stream")
+
+        logger.info("Suscriptor gRPC conectado a topics %s", topics)
 
         try:
-            while context.is_active():
+            while context.is_active() and not subscriber.closed:
                 try:
-                    # Timeout breve para comprobar periódicamente si el cliente sigue conectado
-                    payload = client_queue.get(timeout=0.5)
-                    yield payload
+                    envelope = subscriber.message_queue.get(timeout=0.5)
                 except queue.Empty:
                     continue
+                if envelope is None:
+                    break
+                yield envelope
         finally:
-            with self._lock:
-                if self._forward_map.get(host) is client_queue:
-                    del self._forward_map[host]
-            logger.info("Cliente desconectado y eliminado: %s", host)
+            self._remove_subscriber(subscriber)
 
-    def _safe_send(
-        self,
-        receiver_id: str,
-        client_queue: queue.Queue[test_pb2.VarPackage],
-        payload: test_pb2.VarPackage,
-    ) -> None:
-        try:
-            client_queue.put_nowait(payload)
-        except Exception:
-            logger.warning(
-                "No se pudo encolar mensaje para %s (cliente desconectado). Eliminando entrada.",
-                receiver_id,
-            )
-            with self._lock:
-                if self._forward_map.get(receiver_id) is client_queue:
-                    del self._forward_map[receiver_id]
-
-    def _dispatch_message(self, target: str, payload: test_pb2.VarPackage) -> None:
-        with self._lock:
-            subscribers = list(self._forward_map.items())
-            exact_queue = self._forward_map.get(target)
-
-        if target == self.BROADCAST_TARGET:
-            for client_id, client_queue in subscribers:
-                self._safe_send(client_id, client_queue, payload)
-            return
-
-        if exact_queue is not None:
-            self._safe_send(target, exact_queue, payload)
-        else:
-            group_prefix = f"{target}:"
-            for client_id, client_queue in subscribers:
-                if client_id.startswith(group_prefix):
-                    self._safe_send(client_id, client_queue, payload)
-
-    def forwardMessage(
+    def send(
         self,
         request_iterator: Iterator[test_pb2.VarPackageEnvelope],
         context: grpc.ServicerContext,
     ) -> test_pb2.EmptyMsg:
-        try:
-            for envelope in request_iterator:
-                self._dispatch_message(envelope.receiver_or_group, envelope.data)
-            return test_pb2.EmptyMsg()
-        except Exception as e:
-            logger.exception("Error reenviando mensaje en forwardMessage")
-            context.abort(grpc.StatusCode.INTERNAL, str(e))
+        for request in request_iterator:
+            topic = request.topic
+            if not topic or not topic.strip():
+                logger.warning("Mensaje sin topic válido recibido en send()")
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Topic must not be blank")
+
+            if not request.HasField("data") or len(request.data.data) < MessageEnvelope.HEADER_SIZE:
+                logger.warning("Malformed package sent to %s", topic)
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Malformed package")
+
+            with self._lock:
+                if topic == self.BROADCAST_DIRECTION:
+                    recipients = list(self._all_subscribers)
+                else:
+                    recipients = list(self._topic_subscribers.get(topic, ()))
+
+            if not recipients:
+                context.abort(
+                    grpc.StatusCode.NOT_FOUND,
+                    f"Receiver '{topic}' not connected",
+                )
+
+            failed = False
+            for recipient in recipients:
+                if recipient.closed or not recipient.context.is_active():
+                    failed = True
+                    self._remove_subscriber(recipient)
+                    logger.warning("Receiver for '%s' disconnected during send", topic)
+                    continue
+                try:
+                    recipient.message_queue.put_nowait(request)
+                except Exception:
+                    failed = True
+                    self._remove_subscriber(recipient)
+                    logger.warning("Receiver for '%s' disconnected during send", topic)
+
+            if failed:
+                context.abort(
+                    grpc.StatusCode.UNAVAILABLE,
+                    f"One or more receivers for '{topic}' disconnected; delivery may be partial",
+                )
+
+        return test_pb2.EmptyMsg()
