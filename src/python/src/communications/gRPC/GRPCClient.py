@@ -75,6 +75,12 @@ class GrpcSenderStrategy(SenderStrategy):
         if self.channel is not None:
             raise RuntimeError("GrpcSenderStrategy ya está iniciado")
 
+        token = self.config.auth_token.strip() if self.config.auth_token else ""
+        if token and not self.config.use_encryption:
+            raise ValueError(
+                "auth_token requires use_encryption=True to avoid transmitting bearer tokens in plaintext"
+            )
+
         target = f"{self.config.host}:{self.config.port}"
         options = [
             ("grpc.max_send_message_length", MAX_MESSAGE_SIZE_BYTES),
@@ -93,11 +99,7 @@ class GrpcSenderStrategy(SenderStrategy):
         grpc.channel_ready_future(self.channel).result(timeout=5.0)
 
         self.stub = test_pb2_grpc.GrpcTestServiceStub(self.channel)
-        self._metadata = (
-            [("authorization", f"Bearer {self.config.auth_token}")]
-            if self.config.auth_token
-            else None
-        )
+        self._metadata = [("authorization", f"Bearer {token}")] if token else None
         with self._stream_lock:
             self._open_stream_locked()
 

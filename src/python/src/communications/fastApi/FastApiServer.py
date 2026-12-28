@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 class FastApiServer:
     BROADCAST_DIRECTION = "broadcast"
+    MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024
+    TLS_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:HIGH:!aNULL:!eNULL:!MD5:!RC4:!3DES"
 
     def __init__(
         self,
@@ -27,7 +29,13 @@ class FastApiServer:
         key_path: Optional[str] = None,
         ca_path: Optional[str] = None,
         auth_token: Optional[str] = None,
+        allow_unicast_override: bool = False,
     ) -> None:
+        normalized_token = auth_token.strip() if auth_token and auth_token.strip() else None
+        if normalized_token is not None and not use_encryption:
+            raise ValueError(
+                "auth_token requires use_encryption=True to avoid transmitting bearer tokens in plaintext"
+            )
         if use_encryption:
             if not cert_path or not key_path:
                 raise ValueError("cert_path and key_path are required when use_encryption is True")
@@ -43,7 +51,8 @@ class FastApiServer:
         self.cert_path = cert_path
         self.key_path = key_path
         self.ca_path = ca_path
-        self.auth_token = auth_token.strip() if auth_token and auth_token.strip() else None
+        self.auth_token = normalized_token
+        self.allow_unicast_override = allow_unicast_override
         self.app = FastAPI()
         self._server: Optional[uvicorn.Server] = None
         self._thread: Optional[threading.Thread] = None
@@ -59,6 +68,8 @@ class FastApiServer:
         if self.use_encryption:
             ssl_kwargs["ssl_certfile"] = self.cert_path
             ssl_kwargs["ssl_keyfile"] = self.key_path
+            ssl_kwargs["ssl_version"] = ssl.PROTOCOL_TLS_SERVER
+            ssl_kwargs["ssl_ciphers"] = self.TLS_CIPHERS
             if self.ca_path is not None:
                 ssl_kwargs["ssl_ca_certs"] = self.ca_path
                 ssl_kwargs["ssl_cert_reqs"] = ssl.CERT_REQUIRED
@@ -112,9 +123,16 @@ class FastApiServer:
                 logger.warning("Rejected WebSocket '%s': invalid or missing token", ws_name)
                 await websocket.close(code=1008)
                 return
+
+            is_unicast = "." not in ws_name and ws_name != self.BROADCAST_DIRECTION
+            if is_unicast and not self.allow_unicast_override and ws_name in self.websockets:
+                logger.warning("Rejected WebSocket '%s': unicast receiver name already connected", ws_name)
+                await websocket.close(code=1008)
+                return
+
             await websocket.accept()
             try:
-                if "." not in ws_name and ws_name != self.BROADCAST_DIRECTION:
+                if is_unicast:
                     previous = self.websockets.get(ws_name)
                     self.websockets[ws_name] = websocket
                     if isinstance(previous, WebSocket):
@@ -145,7 +163,17 @@ class FastApiServer:
             if not self._is_authorized(req.headers.get("authorization")):
                 raise HTTPException(status_code=401, detail="Invalid or missing token")
 
+            content_length = req.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    if int(content_length) > self.MAX_MESSAGE_SIZE_BYTES:
+                        raise HTTPException(status_code=413, detail="Payload exceeds maximum allowed size")
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
+
             body = await req.body()
+            if len(body) > self.MAX_MESSAGE_SIZE_BYTES:
+                raise HTTPException(status_code=413, detail="Payload exceeds maximum allowed size")
 
             if len(body) < MessageEnvelope.HEADER_SIZE:
                 logger.warning("Malformed package sent to %s", receiver_direction)

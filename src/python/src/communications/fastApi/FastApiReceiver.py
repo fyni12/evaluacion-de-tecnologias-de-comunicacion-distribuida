@@ -61,26 +61,35 @@ class FastApiReceiver(ReceiverStrategy):
 
         logger.info("starting FastApi Receiver...")
 
+        token = self.config.auth_token.strip() if self.config.auth_token else ""
+        if token and not self.config.use_encryption:
+            raise ValueError(
+                "auth_token requires use_encryption=True to avoid transmitting bearer tokens in plaintext"
+            )
+
         scheme = "wss" if self.config.use_encryption else "ws"
         self.basedir = f"{scheme}://{self.config.host}:{self.config.port}"
 
         ssl_context: Optional[ssl.SSLContext] = None
         if self.config.use_encryption:
+            has_cert = bool(self.config.cert_path)
+            has_key = bool(self.config.key_path)
+            if has_cert != has_key:
+                raise ValueError("cert_path and key_path must be configured together for mTLS")
+
             ssl_context = ssl.create_default_context(
                 ssl.Purpose.SERVER_AUTH,
                 cafile=self.config.ca_path if self.config.ca_path else None,
             )
-            if self.config.cert_path and self.config.key_path:
+            ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+            if has_cert:
+                assert self.config.cert_path is not None and self.config.key_path is not None
                 ssl_context.load_cert_chain(
                     certfile=self.config.cert_path,
                     keyfile=self.config.key_path,
                 )
 
-        additional_headers = (
-            {"Authorization": f"Bearer {self.config.auth_token}"}
-            if self.config.auth_token
-            else None
-        )
+        additional_headers = {"Authorization": f"Bearer {token}"} if token else None
 
         self._ssl_context = ssl_context
         self._additional_headers = additional_headers

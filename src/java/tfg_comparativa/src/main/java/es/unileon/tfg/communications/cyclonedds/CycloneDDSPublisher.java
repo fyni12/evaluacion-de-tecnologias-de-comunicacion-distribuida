@@ -1,5 +1,7 @@
 package es.unileon.tfg.communications.cyclonedds;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -198,10 +200,53 @@ public class CycloneDDSPublisher extends SenderStrategy {
         return "file:" + path;
     }
 
+    private static String requireSecurityFileUri(String rawPath, String paramName) {
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new IllegalArgumentException(
+                    paramName + " is required for Cyclone DDS security when useEncryption=true");
+        }
+        String trimmed = rawPath.trim();
+        if (!trimmed.startsWith("data:") && !trimmed.startsWith("pkcs11:")) {
+            String localPath = trimmed.startsWith("file:") ? trimmed.substring("file:".length()) : trimmed;
+            if (!Files.isRegularFile(Path.of(localPath))) {
+                throw new IllegalArgumentException(
+                        "Cyclone DDS security file for " + paramName + " not found: " + localPath);
+            }
+        }
+        return toDdsFileUri(trimmed);
+    }
+
     private DomainParticipantQos buildParticipantQosFromConfig() {
         DomainParticipantQos participantQos = this.domainParticipantFactory.getDefaultParticipantQos();
         if (this.config == null || !this.config.isUseEncryption()) {
             return participantQos;
+        }
+
+        String identityCa = requireSecurityFileUri(this.config.getCaPath(), "caPath");
+        String identityCert = requireSecurityFileUri(this.config.getCertPath(), "certPath");
+        String privateKey = requireSecurityFileUri(this.config.getKeyPath(), "keyPath");
+
+        Map<String, Object> extra = this.config.getExtraParams();
+        Object rawGovernance = extra != null ? extra.get("governancePath") : null;
+        Object rawPermissions = extra != null ? extra.get("permissionsPath") : null;
+        Object rawPermissionsCa = (extra != null && extra.get("permissionsCaPath") != null)
+                ? extra.get("permissionsCaPath")
+                : this.config.getCaPath();
+
+        String governanceUri = requireSecurityFileUri(
+                rawGovernance != null ? rawGovernance.toString() : null, "governancePath");
+        String permissionsUri = requireSecurityFileUri(
+                rawPermissions != null ? rawPermissions.toString() : null, "permissionsPath");
+        String permissionsCaUri = requireSecurityFileUri(
+                rawPermissionsCa != null ? rawPermissionsCa.toString() : null, "permissionsCaPath");
+
+        if (!governanceUri.endsWith(".p7s") && !governanceUri.endsWith(".smime")) {
+            LOGGER.warn("governancePath '{}' does not have a .p7s/.smime extension; ensure it is S/MIME signed",
+                    governanceUri);
+        }
+        if (!permissionsUri.endsWith(".p7s") && !permissionsUri.endsWith(".smime")) {
+            LOGGER.warn("permissionsPath '{}' does not have a .p7s/.smime extension; ensure it is S/MIME signed",
+                    permissionsUri);
         }
 
         CyclonePolicyFactory cyclonePolicies = CyclonePolicyFactory.getPolicyFactory(this.env);
@@ -209,48 +254,18 @@ public class CycloneDDSPublisher extends SenderStrategy {
                 .withValue("dds.sec.auth.library.path", "dds_security_auth", false)
                 .withValue("dds.sec.auth.library.init", "init_authentication", false)
                 .withValue("dds.sec.auth.library.finalize", "finalize_authentication", false)
+                .withValue("dds.sec.auth.identity_ca", identityCa, false)
+                .withValue("dds.sec.auth.identity_certificate", identityCert, false)
+                .withValue("dds.sec.auth.private_key", privateKey, false)
+                .withValue("dds.sec.access.library.path", "dds_security_ac", false)
+                .withValue("dds.sec.access.library.init", "init_access_control", false)
+                .withValue("dds.sec.access.library.finalize", "finalize_access_control", false)
+                .withValue("dds.sec.access.permissions_ca", permissionsCaUri, false)
+                .withValue("dds.sec.access.governance", governanceUri, false)
+                .withValue("dds.sec.access.permissions", permissionsUri, false)
                 .withValue("dds.sec.crypto.library.path", "dds_security_crypto", false)
                 .withValue("dds.sec.crypto.library.init", "init_crypto", false)
                 .withValue("dds.sec.crypto.library.finalize", "finalize_crypto", false);
-
-        if (this.config.getCaPath() != null && !this.config.getCaPath().isBlank()) {
-            securityProps = securityProps.withValue("dds.sec.auth.identity_ca", toDdsFileUri(this.config.getCaPath()),
-                    false);
-        }
-        if (this.config.getCertPath() != null && !this.config.getCertPath().isBlank()) {
-            securityProps = securityProps.withValue("dds.sec.auth.identity_certificate",
-                    toDdsFileUri(this.config.getCertPath()), false);
-        }
-        if (this.config.getKeyPath() != null && !this.config.getKeyPath().isBlank()) {
-            securityProps = securityProps.withValue("dds.sec.auth.private_key", toDdsFileUri(this.config.getKeyPath()),
-                    false);
-        }
-
-        Map<String, Object> extra = this.config.getExtraParams();
-        if (extra != null) {
-            Object governance = extra.get("governancePath");
-            Object permissions = extra.get("permissionsPath");
-            Object permissionsCa = extra.getOrDefault("permissionsCaPath", this.config.getCaPath());
-
-            if (governance != null || permissions != null) {
-                securityProps = securityProps
-                        .withValue("dds.sec.access.library.path", "dds_security_ac", false)
-                        .withValue("dds.sec.access.library.init", "init_access_control", false)
-                        .withValue("dds.sec.access.library.finalize", "finalize_access_control", false);
-                if (permissionsCa != null && !permissionsCa.toString().isBlank()) {
-                    securityProps = securityProps.withValue("dds.sec.access.permissions_ca",
-                            toDdsFileUri(permissionsCa.toString()), false);
-                }
-                if (governance != null && !governance.toString().isBlank()) {
-                    securityProps = securityProps.withValue("dds.sec.access.governance",
-                            toDdsFileUri(governance.toString()), false);
-                }
-                if (permissions != null && !permissions.toString().isBlank()) {
-                    securityProps = securityProps.withValue("dds.sec.access.permissions",
-                            toDdsFileUri(permissions.toString()), false);
-                }
-            }
-        }
 
         return participantQos.withPolicy(securityProps);
     }

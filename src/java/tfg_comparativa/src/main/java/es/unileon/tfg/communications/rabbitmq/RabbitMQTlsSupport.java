@@ -50,7 +50,10 @@ final class RabbitMQTlsSupport {
         KeyManagerFactory kmf = null;
         boolean hasCert = config.getCertPath() != null && !config.getCertPath().isBlank();
         boolean hasKey = config.getKeyPath() != null && !config.getKeyPath().isBlank();
-        if (hasCert && hasKey) {
+        if (hasCert != hasKey) {
+            throw new IllegalArgumentException("certPath and keyPath must be configured together for mTLS");
+        }
+        if (hasCert) {
             Certificate[] chain = readCertificates(factory, config.getCertPath()).toArray(new Certificate[0]);
             PrivateKey key = readPrivateKey(config.getKeyPath(), chain[0].getPublicKey().getAlgorithm());
             KeyStore keyStore = KeyStore.getInstance(KeyStore.getDefaultType());
@@ -60,7 +63,7 @@ final class RabbitMQTlsSupport {
             kmf.init(keyStore, new char[0]);
         }
 
-        SSLContext context = SSLContext.getInstance("TLS");
+        SSLContext context = SSLContext.getInstance("TLSv1.3");
         context.init(kmf != null ? kmf.getKeyManagers() : null, tmf.getTrustManagers(), null);
         return context;
     }

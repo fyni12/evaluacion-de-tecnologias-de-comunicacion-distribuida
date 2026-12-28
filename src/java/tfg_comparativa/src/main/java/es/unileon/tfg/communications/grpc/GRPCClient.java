@@ -65,6 +65,12 @@ public class GRPCClient extends SenderStrategy {
             throw new IllegalStateException("GRPCClient ya está iniciado");
         }
 
+        String token = config.getAuthToken() != null ? config.getAuthToken().trim() : "";
+        if (!token.isEmpty() && !config.isUseEncryption()) {
+            throw new IllegalArgumentException(
+                    "authToken requires useEncryption=true to avoid transmitting bearer tokens in plaintext");
+        }
+
         LOGGER.info("Starting gRPC client...");
         ChannelCredentials credentials = buildChannelCredentials();
         this.channel = Grpc.newChannelBuilderForAddress(config.getHost(), config.getPort(), credentials)
@@ -76,8 +82,7 @@ public class GRPCClient extends SenderStrategy {
         waitForChannelReady(this.channel, 5000);
 
         GrpcTestServiceStub stub = GrpcTestServiceGrpc.newStub(channel);
-        String token = config.getAuthToken();
-        if (token != null && !token.isBlank()) {
+        if (!token.isEmpty()) {
             Metadata headers = new Metadata();
             headers.put(AUTHORIZATION_KEY, "Bearer " + token);
             stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));

@@ -1,8 +1,9 @@
 from concurrent import futures
+import hmac
 import logging
 from pathlib import Path
 import sys
-from typing import Optional
+from typing import Any, Callable, Optional
 
 import grpc
 
@@ -21,6 +22,43 @@ MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024
 MAX_WORKERS = 256
 
 
+class _BearerAuthInterceptor(grpc.ServerInterceptor):
+    """Validates the Authorization Bearer token metadata on every incoming RPC."""
+
+    def __init__(self, expected_token: str) -> None:
+        self._expected_header = f"Bearer {expected_token}"
+
+    def intercept_service(
+        self,
+        continuation: Callable[[grpc.HandlerCallDetails], Optional[grpc.RpcMethodHandler]],
+        handler_call_details: grpc.HandlerCallDetails,
+    ) -> Optional[grpc.RpcMethodHandler]:
+        metadata = dict(handler_call_details.invocation_metadata or ())
+        auth_header = metadata.get("authorization")
+        authorized = auth_header is not None and hmac.compare_digest(
+            auth_header, self._expected_header
+        )
+        handler = continuation(handler_call_details)
+        if authorized or handler is None:
+            return handler
+
+        logger.warning(
+            "Rejected gRPC call '%s': invalid or missing bearer token",
+            handler_call_details.method,
+        )
+
+        def _abort(request: Any, context: grpc.ServicerContext) -> None:
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, "Invalid or missing bearer token")
+
+        if handler.request_streaming and handler.response_streaming:
+            return grpc.stream_stream_rpc_method_handler(_abort)
+        if handler.request_streaming and not handler.response_streaming:
+            return grpc.stream_unary_rpc_method_handler(_abort)
+        if not handler.request_streaming and handler.response_streaming:
+            return grpc.unary_stream_rpc_method_handler(_abort)
+        return grpc.unary_unary_rpc_method_handler(_abort)
+
+
 class GRPCServer:
     """Servidor broker gRPC (desacoplado de ReceiverStrategy)."""
 
@@ -32,13 +70,23 @@ class GRPCServer:
         if self.server is not None:
             raise RuntimeError("GRPCServer ya está iniciado")
 
+        token = self.config.auth_token.strip() if self.config.auth_token else ""
+        if token and not self.config.use_encryption:
+            raise ValueError(
+                "auth_token requires use_encryption=True to avoid transmitting bearer tokens in plaintext"
+            )
+
         options = [
             ("grpc.max_send_message_length", MAX_MESSAGE_SIZE_BYTES),
             ("grpc.max_receive_message_length", MAX_MESSAGE_SIZE_BYTES),
         ]
+        interceptors: list[grpc.ServerInterceptor] = (
+            [_BearerAuthInterceptor(token)] if token else []
+        )
 
         self.server = grpc.server(
             futures.ThreadPoolExecutor(max_workers=MAX_WORKERS),
+            interceptors=interceptors,
             options=options,
         )
         test_pb2_grpc.add_GrpcTestServiceServicer_to_server(

@@ -52,16 +52,36 @@ class KafkaProducer(SenderStrategy):
             "acks": "all" if self.config.reliable!=Reliability.NONE else 0,
         }
 
+        extra = dict(self.config.extra_params) if self.config.extra_params else {}
+        sasl_user = str(extra.pop("saslUsername", "") or "").strip()
+        sasl_pass = str(extra.pop("saslPassword", "") or "").strip()
+        sasl_mechanism = str(extra.pop("saslMechanism", "SCRAM-SHA-256") or "SCRAM-SHA-256").strip()
+
         if self.config.use_encryption:
             conf["security.protocol"] = "SSL"
+            conf["ssl.endpoint.identification.algorithm"] = "https"
             if self.config.ca_path:
                 conf["ssl.ca.location"] = self.config.ca_path
-            if self.config.cert_path:
+            has_cert = bool(self.config.cert_path)
+            has_key = bool(self.config.key_path)
+            if has_cert != has_key:
+                raise ValueError("cert_path and key_path must be configured together for mTLS")
+            if has_cert:
                 conf["ssl.certificate.location"] = self.config.cert_path
-            if self.config.key_path:
                 conf["ssl.key.location"] = self.config.key_path
+            if bool(sasl_user) != bool(sasl_pass):
+                raise ValueError("saslUsername and saslPassword must be configured together")
+            if sasl_user:
+                conf["security.protocol"] = "SASL_SSL"
+                conf["sasl.mechanism"] = sasl_mechanism
+                conf["sasl.username"] = sasl_user
+                conf["sasl.password"] = sasl_pass
+        elif sasl_user or sasl_pass:
+            raise ValueError(
+                "SASL credentials require use_encryption=True to avoid transmitting secrets in plaintext"
+            )
 
-        conf.update(self.config.extra_params)
+        conf.update(extra)
 
         self.producer = Producer(conf)
 

@@ -60,18 +60,39 @@ class RabbitMQPublisher(SenderStrategy):
     def _do_start(self) -> None:
         self.logger.info("Starting RabbitMQ publisher...")
 
-        user = self.config.extra_params.get("rabbitMQUser", "guest")
-        password = self.config.extra_params.get("rabbitMQPassword", "guest")
         is_encrypted = self.config.use_encryption
-        scheme = "amqps" if is_encrypted else "amqp"
-
-        uri = AmqpUri(
-            schema=scheme,
-            host=self.config.host,
-            port=self.config.port,
-            user=user,
-            password=password,
+        sasl_mechanism = (
+            str(self.config.extra_params.get("rabbitMQSaslMechanism", "PLAIN")).strip().upper()
         )
+        use_external_sasl = is_encrypted and sasl_mechanism == "EXTERNAL"
+
+        if use_external_sasl:
+            if not self.config.cert_path or not self.config.key_path:
+                raise ValueError(
+                    "cert_path and key_path are required for RabbitMQ SASL EXTERNAL authentication"
+                )
+            uri = AmqpUri(
+                schema="amqps",
+                host=self.config.host,
+                port=self.config.port,
+            )
+        else:
+            raw_user = self.config.extra_params.get("rabbitMQUser")
+            raw_password = self.config.extra_params.get("rabbitMQPassword")
+            user = str(raw_user).strip() if raw_user is not None else ("" if is_encrypted else "guest")
+            password = str(raw_password) if raw_password is not None else ("" if is_encrypted else "guest")
+            if is_encrypted and (not user or not password or user.lower() == "guest"):
+                raise ValueError(
+                    "Non-default rabbitMQUser and rabbitMQPassword (or rabbitMQSaslMechanism=EXTERNAL) are required when use_encryption=True"
+                )
+            scheme = "amqps" if is_encrypted else "amqp"
+            uri = AmqpUri(
+                schema=scheme,
+                host=self.config.host,
+                port=self.config.port,
+                user=user,
+                password=password,
+            )
 
         ssl_context = None
         if is_encrypted:
@@ -80,13 +101,18 @@ class RabbitMQPublisher(SenderStrategy):
                 == "true"
             )
             if not verify_host:
-                self.logger.warning(
-                    "rabbitMQVerifyHost=false no está soportado directamente en rabbitmq_amqp_python_client"
+                raise ValueError(
+                    "Disabling TLS hostname verification (rabbitMQVerifyHost=false) is not allowed"
                 )
+
+            has_cert = bool(self.config.cert_path)
+            has_key = bool(self.config.key_path)
+            if has_cert != has_key:
+                raise ValueError("cert_path and key_path must be configured together for mTLS")
 
             if self.config.ca_path:
                 client_cert = None
-                if self.config.cert_path and self.config.key_path:
+                if has_cert:
                     client_cert = PosixClientCert(
                         client_cert=self.config.cert_path,
                         client_key=self.config.key_path,

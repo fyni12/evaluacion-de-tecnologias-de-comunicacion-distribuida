@@ -59,6 +59,12 @@ public class GRPCReceiver extends ReceiverStrategy {
                 throw new IllegalStateException("GRPCReceiver ya está iniciado");
             }
 
+            String token = config.getAuthToken() != null ? config.getAuthToken().trim() : "";
+            if (!token.isEmpty() && !config.isUseEncryption()) {
+                throw new IllegalArgumentException(
+                        "authToken requires useEncryption=true to avoid transmitting bearer tokens in plaintext");
+            }
+
             List<String> topics = buildTopics(topology, topicOrGroup);
             Subscription subscription = Subscription.newBuilder()
                     .addAllTopics(topics)
@@ -77,8 +83,7 @@ public class GRPCReceiver extends ReceiverStrategy {
             this.channel = channelBuilder.build();
 
             GrpcTestServiceBlockingStub stub = GrpcTestServiceGrpc.newBlockingStub(this.channel);
-            String token = config.getAuthToken();
-            if (token != null && !token.isBlank()) {
+            if (!token.isEmpty()) {
                 Metadata headers = new Metadata();
                 headers.put(AUTHORIZATION_KEY, "Bearer " + token);
                 stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
