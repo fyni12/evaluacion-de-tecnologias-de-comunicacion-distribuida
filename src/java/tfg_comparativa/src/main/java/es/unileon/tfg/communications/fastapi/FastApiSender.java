@@ -37,6 +37,7 @@ import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
 public class FastApiSender extends SenderStrategy {
 
     private final String BROADCAST_DIRECTION = "broadcast";
+    private static final String TOPIC_PREFIX = "topic.";
     private final int RETRY_INTERVAL_SECONDS = 5;
     private OkHttpClient client;
 
@@ -49,6 +50,7 @@ public class FastApiSender extends SenderStrategy {
         return Set.of(Capability.UNICAST,
                 Capability.MULTICAST,
                 Capability.BROADCAST,
+                Capability.PUBSUB,
                 Capability.STREAMING,
                 Capability.NATIVE_ENCRYPTION);
     }
@@ -185,10 +187,14 @@ public class FastApiSender extends SenderStrategy {
                 .addPathSegment("send")
                 .addPathSegment(receiverDirection)
                 .build();
-        Request request = new Request.Builder()
+        Request.Builder requestBuilder = new Request.Builder()
                 .url(destination)
-                .post(RequestBody.create(message))
-                .build();
+                .post(RequestBody.create(message));
+        String authToken = config.getAuthToken();
+        if (authToken != null && !authToken.isBlank()) {
+            requestBuilder.header("Authorization", "Bearer " + authToken);
+        }
+        Request request = requestBuilder.build();
 
         while (true) {
             OkHttpClient currentClient = client;
@@ -233,12 +239,12 @@ public class FastApiSender extends SenderStrategy {
 
     @Override
     public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        this.post(topic, payload, priority);
+        this.post(TOPIC_PREFIX + topic, payload, priority);
     }
 
     @Override
     public void flush(double timeoutSeconds) throws Exception {
-        throw new UnsupportedOperationException("Unimplemented method 'flush'");
+        // HTTP calls are synchronous: each send waits for the server response, so nothing is buffered.
     }
 
     private static void shutdownClient(OkHttpClient client) {
@@ -249,6 +255,7 @@ public class FastApiSender extends SenderStrategy {
     @Override
     public void close() throws Exception {
         if (client != null) {
+            flush(0);
             shutdownClient(client);
             client = null;
         }

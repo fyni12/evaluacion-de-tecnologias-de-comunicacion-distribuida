@@ -158,7 +158,9 @@ class GrpcSenderStrategy(SenderStrategy):
         )
         with self._stream_lock:
             if self._send_queue is None or self._send_future is None:
-                raise RuntimeError("El stream de envío gRPC está cerrado.")
+                # flush() half-closes the stream; reopen it lazily so the sender stays usable
+                self._open_stream_locked()
+            assert self._send_queue is not None and self._send_future is not None
             if self._send_future.done():
                 err = self._send_future.exception()
                 if err is not None:
@@ -177,7 +179,7 @@ class GrpcSenderStrategy(SenderStrategy):
         self._send_envelope(payload, self.BROADCAST_DIRECTION, priority)
 
     def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-        self._send_envelope(payload, topic, priority)
+        self._send_envelope(payload, f"topic.{topic}", priority)
 
     def flush(self, timeout: float = 5.0) -> None:
         with self._stream_lock:

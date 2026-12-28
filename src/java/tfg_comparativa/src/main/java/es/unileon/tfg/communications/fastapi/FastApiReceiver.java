@@ -78,7 +78,7 @@ public class FastApiReceiver extends ReceiverStrategy {
                     if (topicOrGroup == null || topicOrGroup.isEmpty()) {
                         throw new IllegalArgumentException("Se requiere 'topicOrGroup' para PUBSUB");
                     }
-                    names.add(topicOrGroup);
+                    names.add("topic." + topicOrGroup);
                 }
             }
             if (topology != Topology.BROADCAST) {

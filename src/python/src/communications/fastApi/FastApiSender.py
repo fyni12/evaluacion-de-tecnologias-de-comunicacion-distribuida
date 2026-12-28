@@ -11,6 +11,7 @@ from communications.Strategies import (
 
 class FastApiSender(SenderStrategy):
     BROADCAST_DIRECTION = "broadcast"
+    TOPIC_PREFIX = "topic."
     RETRY_INTERVAL_SECONDS = 5.0
 
     def __init__(self, config: EndpointConfig) -> None:
@@ -23,6 +24,7 @@ class FastApiSender(SenderStrategy):
             Capability.UNICAST,
             Capability.MULTICAST,
             Capability.BROADCAST,
+            Capability.PUBSUB,
             Capability.STREAMING,
             Capability.NATIVE_ENCRYPTION,
         }
@@ -46,10 +48,15 @@ class FastApiSender(SenderStrategy):
             if self.config.cert_path and self.config.key_path:
                 cert = (self.config.cert_path, self.config.key_path)
 
+        headers: dict[str, str] = {}
+        if self.config.auth_token and self.config.auth_token.strip():
+            headers["Authorization"] = f"Bearer {self.config.auth_token}"
+
         return httpx.Client(
             base_url=base_url,
             verify=verify,
             cert=cert,
+            headers=headers,
             timeout=5.0,
         )
 
@@ -109,7 +116,7 @@ class FastApiSender(SenderStrategy):
         self._post(self.BROADCAST_DIRECTION, payload, priority)
 
     def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-        self._post(topic, payload, priority)
+        self._post(f"{self.TOPIC_PREFIX}{topic}", payload, priority)
 
     def flush(self, timeout: float = 5.0) -> None:
         """Asegura que todos los mensajes en buffers internos o streams han salido."""
