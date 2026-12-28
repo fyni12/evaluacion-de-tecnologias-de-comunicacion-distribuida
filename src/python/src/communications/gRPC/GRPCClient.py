@@ -48,6 +48,7 @@ class GrpcSenderStrategy(SenderStrategy):
             Capability.MULTICAST,
             Capability.BROADCAST,
             Capability.PUBSUB,
+            Capability.STREAMING,
             Capability.NATIVE_ENCRYPTION,
         }
 
