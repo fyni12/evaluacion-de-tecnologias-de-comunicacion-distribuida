@@ -75,9 +75,19 @@ public class KafkaProducerImpl extends SenderStrategy {
 
         if (this.config.isUseEncryption()) {
             KafkaSslSupport.apply(config, this.config);
+        } else {
+            KafkaSslSupport.validatePlaintextConfig(this.config);
         }
 
-        config.putAll(this.config.getExtraParams());
+        if (this.config.getExtraParams() != null) {
+            this.config.getExtraParams().forEach((k, v) -> {
+                if (!KafkaSslSupport.EXTRA_SASL_USERNAME.equals(k)
+                        && !KafkaSslSupport.EXTRA_SASL_PASSWORD.equals(k)
+                        && !KafkaSslSupport.EXTRA_SASL_MECHANISM.equals(k)) {
+                    config.put(k, v);
+                }
+            });
+        }
 
         this.producer = new KafkaProducer<String, byte[]>(config);
         this.producer.partitionsFor("__consumer_offsets");

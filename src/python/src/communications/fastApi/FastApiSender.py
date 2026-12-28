@@ -1,3 +1,4 @@
+import ssl
 import time
 from typing import Optional, Set
 
@@ -37,25 +38,42 @@ class FastApiSender(SenderStrategy):
         self.logger.info("FastApiSender conectado a %s", self._client.base_url)
 
     def _create_client(self) -> httpx.Client:
+        token = self.config.auth_token.strip() if self.config.auth_token else ""
+        if token and not self.config.use_encryption:
+            raise ValueError(
+                "auth_token requires use_encryption=True to avoid transmitting bearer tokens in plaintext"
+            )
+
         scheme = "https" if self.config.use_encryption else "http"
         base_url = f"{scheme}://{self.config.host}:{self.config.port}"
 
-        verify: bool | str = True
-        cert: Optional[tuple[str, str]] = None
+        verify: bool | ssl.SSLContext = True
         if self.config.use_encryption:
-            if self.config.ca_path:
-                verify = self.config.ca_path
-            if self.config.cert_path and self.config.key_path:
-                cert = (self.config.cert_path, self.config.key_path)
+            has_cert = bool(self.config.cert_path)
+            has_key = bool(self.config.key_path)
+            if has_cert != has_key:
+                raise ValueError("cert_path and key_path must be configured together for mTLS")
+
+            ssl_context = ssl.create_default_context(
+                ssl.Purpose.SERVER_AUTH,
+                cafile=self.config.ca_path if self.config.ca_path else None,
+            )
+            ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+            if has_cert:
+                assert self.config.cert_path is not None and self.config.key_path is not None
+                ssl_context.load_cert_chain(
+                    certfile=self.config.cert_path,
+                    keyfile=self.config.key_path,
+                )
+            verify = ssl_context
 
         headers: dict[str, str] = {}
-        if self.config.auth_token and self.config.auth_token.strip():
-            headers["Authorization"] = f"Bearer {self.config.auth_token}"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
 
         return httpx.Client(
             base_url=base_url,
             verify=verify,
-            cert=cert,
             headers=headers,
             timeout=5.0,
         )

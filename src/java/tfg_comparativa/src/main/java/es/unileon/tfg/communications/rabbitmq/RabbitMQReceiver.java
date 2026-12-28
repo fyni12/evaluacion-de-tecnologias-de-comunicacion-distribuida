@@ -40,15 +40,37 @@ public class RabbitMQReceiver extends ReceiverStrategy {
         LOGGER.info("starting Rabbitmq receiver...");
         environment = new AmqpEnvironmentBuilder().build();
 
-        String user = this.config.getExtraParams().getOrDefault("rabbitMQUser", "guest").toString();
-        String scheme = this.config.isUseEncryption() ? "amqps" : "amqp";
-        String password = this.config.getExtraParams().getOrDefault("rabbitMQPassword", "guest").toString();
         boolean isEncrypted = this.config.isUseEncryption();
+        String saslMechanism = this.config.getExtraParams()
+                .getOrDefault("rabbitMQSaslMechanism", "PLAIN").toString().trim().toUpperCase();
+        boolean useExternalSasl = isEncrypted && "EXTERNAL".equals(saslMechanism);
 
-        String uri = String.format("%s://%s:%s@%s:%d", scheme, user, password,
-                this.config.getHost(), this.config.getPort());
+        String uri;
+        if (useExternalSasl) {
+            if (this.config.getCertPath() == null || this.config.getCertPath().isBlank()
+                    || this.config.getKeyPath() == null || this.config.getKeyPath().isBlank()) {
+                throw new IllegalArgumentException(
+                        "certPath and keyPath are required for RabbitMQ SASL EXTERNAL authentication");
+            }
+            uri = String.format("amqps://%s:%d", this.config.getHost(), this.config.getPort());
+        } else {
+            Object rawUser = this.config.getExtraParams().get("rabbitMQUser");
+            Object rawPassword = this.config.getExtraParams().get("rabbitMQPassword");
+            String user = rawUser != null ? rawUser.toString().trim() : (isEncrypted ? "" : "guest");
+            String password = rawPassword != null ? rawPassword.toString() : (isEncrypted ? "" : "guest");
+            if (isEncrypted && (user.isEmpty() || password.isEmpty() || "guest".equalsIgnoreCase(user))) {
+                throw new IllegalArgumentException(
+                        "Non-default rabbitMQUser and rabbitMQPassword (or rabbitMQSaslMechanism=EXTERNAL) are required when useEncryption=true");
+            }
+            String scheme = isEncrypted ? "amqps" : "amqp";
+            uri = String.format("%s://%s:%s@%s:%d", scheme, user, password,
+                    this.config.getHost(), this.config.getPort());
+        }
 
         ConnectionBuilder builder = environment.connectionBuilder().uri(uri);
+        if (useExternalSasl) {
+            builder.saslMechanism(ConnectionBuilder.SASL_MECHANISM_EXTERNAL);
+        }
 
         builder.recovery()
                 .activated(true)
@@ -58,8 +80,12 @@ public class RabbitMQReceiver extends ReceiverStrategy {
         if (isEncrypted) {
             boolean verifyHost = Boolean.parseBoolean(
                     this.config.getExtraParams().getOrDefault("rabbitMQVerifyHost", "true").toString());
+            if (!verifyHost) {
+                throw new IllegalArgumentException(
+                        "Disabling TLS hostname verification (rabbitMQVerifyHost=false) is not allowed");
+            }
 
-            var tls = builder.tls().hostnameVerification(verifyHost);
+            var tls = builder.tls().hostnameVerification(true);
             javax.net.ssl.SSLContext sslContext = RabbitMQTlsSupport.buildContext(this.config);
             if (sslContext != null) {
                 tls.sslContext(sslContext);

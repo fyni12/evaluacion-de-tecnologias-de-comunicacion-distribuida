@@ -24,6 +24,7 @@ import javax.net.ssl.X509TrustManager;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Capability;
+import okhttp3.ConnectionSpec;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -59,6 +60,12 @@ public class FastApiSender extends SenderStrategy {
     protected void doStart() throws Exception {
         if (client != null) {
             throw new IllegalStateException("FastApiSender ya está iniciado");
+        }
+
+        String token = config.getAuthToken() != null ? config.getAuthToken().trim() : "";
+        if (!token.isEmpty() && !config.isUseEncryption()) {
+            throw new IllegalArgumentException(
+                    "authToken requires useEncryption=true to avoid transmitting bearer tokens in plaintext");
         }
 
         LOGGER.info("Starting OkHttp sender ...");
@@ -144,7 +151,8 @@ public class FastApiSender extends SenderStrategy {
 
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(keyManagers, new TrustManager[] { trustManager }, null);
-        builder.sslSocketFactory(context.getSocketFactory(), trustManager);
+        builder.sslSocketFactory(context.getSocketFactory(), trustManager)
+                .connectionSpecs(List.of(ConnectionSpec.MODERN_TLS));
     }
 
     private static List<Certificate> readCertificates(String path) throws Exception {

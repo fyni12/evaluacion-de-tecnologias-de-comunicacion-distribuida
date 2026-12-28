@@ -27,6 +27,7 @@ import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Topology;
+import okhttp3.ConnectionSpec;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -61,6 +62,12 @@ public class FastApiReceiver extends ReceiverStrategy {
         synchronized (lock) {
             if (client != null) {
                 throw new IllegalStateException("FastApiReceiver ya está iniciado");
+            }
+
+            String authToken = config.getAuthToken() != null ? config.getAuthToken().trim() : "";
+            if (!authToken.isEmpty() && !config.isUseEncryption()) {
+                throw new IllegalArgumentException(
+                        "authToken requires useEncryption=true to avoid transmitting bearer tokens in plaintext");
             }
 
             List<String> names = new ArrayList<>();
@@ -177,7 +184,8 @@ public class FastApiReceiver extends ReceiverStrategy {
 
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(keyManagers, new TrustManager[] { trustManager }, null);
-        builder.sslSocketFactory(context.getSocketFactory(), trustManager);
+        builder.sslSocketFactory(context.getSocketFactory(), trustManager)
+                .connectionSpecs(List.of(ConnectionSpec.MODERN_TLS));
     }
 
     private static List<Certificate> readCertificates(String path) throws Exception {

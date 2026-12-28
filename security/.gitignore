@@ -1,0 +1,32 @@
+# Ignore all generated cryptographic material inside security/
+# Keep documentation (*.md) and this .gitignore tracked in Git.
+
+# X.509 certificates, keys, CSRs, serials, keystores
+*.pem
+*.key
+*.crt
+*.cer
+*.csr
+*.srl
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.truststore
+
+# OpenSSL helper config/extension files generated locally
+*.ext
+*.cnf
+
+# Cyclone DDS signed S/MIME policies and local XMLs
+*.p7s
+*.smime
+*.xml
+
+# ZeroMQ CurveZMQ key files
+*.key_secret
+
+# Keep documentation
+!README.md
+!*/README.md
+!.gitignore

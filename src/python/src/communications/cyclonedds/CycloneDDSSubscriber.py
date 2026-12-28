@@ -1,5 +1,6 @@
 import logging
 import os
+from pathlib import Path
 import time
 from typing import Dict, Optional, Set
 
@@ -96,74 +97,64 @@ class CycloneDDSSubscriber(ReceiverStrategy):
             return path
         return f"file:{path}"
 
+    @classmethod
+    def _require_security_file_uri(cls, raw_path: Optional[object], param_name: str) -> str:
+        trimmed = str(raw_path).strip() if raw_path is not None else ""
+        if not trimmed:
+            raise ValueError(
+                f"{param_name} is required for Cyclone DDS security when use_encryption=True"
+            )
+        if not trimmed.startswith(("data:", "pkcs11:")):
+            local_path = trimmed[len("file:"):] if trimmed.startswith("file:") else trimmed
+            if not Path(local_path).is_file():
+                raise FileNotFoundError(
+                    f"Cyclone DDS security file for {param_name} not found: {local_path}"
+                )
+        return cls._to_dds_file_uri(trimmed)
+
     def _build_participant_qos_from_config(self) -> Qos:
         if self.config is None or not self.config.use_encryption:
             return Qos()
+
+        identity_ca = self._require_security_file_uri(self.config.ca_path, "ca_path")
+        identity_cert = self._require_security_file_uri(self.config.cert_path, "cert_path")
+        private_key = self._require_security_file_uri(self.config.key_path, "key_path")
+
+        extra = self.config.extra_params or {}
+        governance_uri = self._require_security_file_uri(extra.get("governancePath"), "governancePath")
+        permissions_uri = self._require_security_file_uri(extra.get("permissionsPath"), "permissionsPath")
+        permissions_ca_uri = self._require_security_file_uri(
+            extra.get("permissionsCaPath") or self.config.ca_path, "permissionsCaPath"
+        )
+
+        if not governance_uri.endswith((".p7s", ".smime")):
+            logger.warning(
+                "governancePath '%s' does not have a .p7s/.smime extension; ensure it is S/MIME signed",
+                governance_uri,
+            )
+        if not permissions_uri.endswith((".p7s", ".smime")):
+            logger.warning(
+                "permissionsPath '%s' does not have a .p7s/.smime extension; ensure it is S/MIME signed",
+                permissions_uri,
+            )
 
         properties = [
             Policy.Property(key="dds.sec.auth.library.path", value="dds_security_auth"),
             Policy.Property(key="dds.sec.auth.library.init", value="init_authentication"),
             Policy.Property(key="dds.sec.auth.library.finalize", value="finalize_authentication"),
+            Policy.Property(key="dds.sec.auth.identity_ca", value=identity_ca),
+            Policy.Property(key="dds.sec.auth.identity_certificate", value=identity_cert),
+            Policy.Property(key="dds.sec.auth.private_key", value=private_key),
+            Policy.Property(key="dds.sec.access.library.path", value="dds_security_ac"),
+            Policy.Property(key="dds.sec.access.library.init", value="init_access_control"),
+            Policy.Property(key="dds.sec.access.library.finalize", value="finalize_access_control"),
+            Policy.Property(key="dds.sec.access.permissions_ca", value=permissions_ca_uri),
+            Policy.Property(key="dds.sec.access.governance", value=governance_uri),
+            Policy.Property(key="dds.sec.access.permissions", value=permissions_uri),
             Policy.Property(key="dds.sec.crypto.library.path", value="dds_security_crypto"),
             Policy.Property(key="dds.sec.crypto.library.init", value="init_crypto"),
             Policy.Property(key="dds.sec.crypto.library.finalize", value="finalize_crypto"),
         ]
-
-        if self.config.ca_path and self.config.ca_path.strip():
-            properties.append(
-                Policy.Property(
-                    key="dds.sec.auth.identity_ca",
-                    value=self._to_dds_file_uri(self.config.ca_path),
-                )
-            )
-        if self.config.cert_path and self.config.cert_path.strip():
-            properties.append(
-                Policy.Property(
-                    key="dds.sec.auth.identity_certificate",
-                    value=self._to_dds_file_uri(self.config.cert_path),
-                )
-            )
-        if self.config.key_path and self.config.key_path.strip():
-            properties.append(
-                Policy.Property(
-                    key="dds.sec.auth.private_key",
-                    value=self._to_dds_file_uri(self.config.key_path),
-                )
-            )
-
-        extra = self.config.extra_params
-        if extra:
-            governance = extra.get("governancePath")
-            permissions = extra.get("permissionsPath")
-            permissions_ca = extra.get("permissionsCaPath", self.config.ca_path)
-
-            if governance is not None or permissions is not None:
-                properties.extend([
-                    Policy.Property(key="dds.sec.access.library.path", value="dds_security_ac"),
-                    Policy.Property(key="dds.sec.access.library.init", value="init_access_control"),
-                    Policy.Property(key="dds.sec.access.library.finalize", value="finalize_access_control"),
-                ])
-                if permissions_ca is not None and str(permissions_ca).strip():
-                    properties.append(
-                        Policy.Property(
-                            key="dds.sec.access.permissions_ca",
-                            value=self._to_dds_file_uri(str(permissions_ca)),
-                        )
-                    )
-                if governance is not None and str(governance).strip():
-                    properties.append(
-                        Policy.Property(
-                            key="dds.sec.access.governance",
-                            value=self._to_dds_file_uri(str(governance)),
-                        )
-                    )
-                if permissions is not None and str(permissions).strip():
-                    properties.append(
-                        Policy.Property(
-                            key="dds.sec.access.permissions",
-                            value=self._to_dds_file_uri(str(permissions)),
-                        )
-                    )
 
         return Qos(*properties)
         

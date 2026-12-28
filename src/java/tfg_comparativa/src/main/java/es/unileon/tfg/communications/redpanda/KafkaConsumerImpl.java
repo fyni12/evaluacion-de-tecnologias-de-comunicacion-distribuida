@@ -98,11 +98,19 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
             } catch (java.io.IOException e) {
                 throw new IllegalStateException("No se pudieron leer los ficheros PEM de TLS", e);
             }
+        } else {
+            KafkaSslSupport.validatePlaintextConfig(this.config);
         }
 
         // Equivalente a conf.update(self.config.extra_params)
         if (this.config.getExtraParams() != null) {
-            props.putAll(this.config.getExtraParams());
+            this.config.getExtraParams().forEach((k, v) -> {
+                if (!KafkaSslSupport.EXTRA_SASL_USERNAME.equals(k)
+                        && !KafkaSslSupport.EXTRA_SASL_PASSWORD.equals(k)
+                        && !KafkaSslSupport.EXTRA_SASL_MECHANISM.equals(k)) {
+                    props.put(k, v);
+                }
+            });
         }
 
         this.consumer = new KafkaConsumer<String, byte[]>(props);

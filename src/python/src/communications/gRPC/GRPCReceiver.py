@@ -115,6 +115,12 @@ class GRPCReceiver(ReceiverStrategy):
             if self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("GRPCReceiver ya está iniciado")
 
+            token = self.config.auth_token.strip() if self.config.auth_token else ""
+            if token and not self.config.use_encryption:
+                raise ValueError(
+                    "auth_token requires use_encryption=True to avoid transmitting bearer tokens in plaintext"
+                )
+
             topics = self._build_topics(topology, topic_or_group)
             subscription = test_pb2.Subscription(topics=topics)
 
@@ -136,11 +142,7 @@ class GRPCReceiver(ReceiverStrategy):
                 self._channel = grpc.insecure_channel(target, options=options)
 
             self._stub = test_pb2_grpc.GrpcTestServiceStub(self._channel)
-            self._metadata = (
-                [("authorization", f"Bearer {self.config.auth_token}")]
-                if self.config.auth_token
-                else None
-            )
+            self._metadata = [("authorization", f"Bearer {token}")] if token else None
             self._stop_event.clear()
 
             self._thread = threading.Thread(

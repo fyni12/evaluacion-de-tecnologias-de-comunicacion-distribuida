@@ -3,6 +3,7 @@ import threading
 import time
 from typing import Optional
 import zmq
+from zmq.auth.thread import ThreadAuthenticator
 
 from communications.Strategies import (
     Capability,
@@ -11,7 +12,11 @@ from communications.Strategies import (
     SenderStrategy,
 )
 
-from communications.zmq.ZmqSecurityHelper import configureBindSocket, configureConnectSocket
+from communications.zmq.ZmqSecurityHelper import (
+    configureBindSocket,
+    configureConnectSocket,
+    require_client_keys_dir,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +36,7 @@ class ZmqBroker:
         self._loop_thread: Optional[threading.Thread] = None
 
         self.context:Optional[zmq.Context]=None
+        self._authenticator: Optional[ThreadAuthenticator] = None
 
         self.reqSocketFront:Optional[zmq.Socket]=None
         self.multiSocketFront:Optional[zmq.Socket]=None
@@ -73,6 +79,13 @@ class ZmqBroker:
         base_port = self.config.port
 
         self.context = zmq.Context()
+
+        if self.config.use_encryption:
+            client_keys_dir = require_client_keys_dir(self.config)
+            self._authenticator = ThreadAuthenticator(self.context)
+            self._authenticator.start()
+            self._authenticator.configure_curve(domain="*", location=client_keys_dir)
+            logger.info("ZMQ ZAP authenticator started (curveClientKeysDir=%s)", client_keys_dir)
 
         self.reqSocketFront = self.context.socket(zmq.ROUTER)
         self.pubSocketFront = self.context.socket(zmq.XSUB)
@@ -234,6 +247,13 @@ class ZmqBroker:
         self.pubSocketBack = None
         self.multiSocketBack = None
         self.broadcastSocketBack = None
+
+        if self._authenticator is not None:
+            try:
+                self._authenticator.stop()
+            except Exception as exc:
+                logger.warning("Error stopping ZMQ ZAP authenticator: %s", exc)
+            self._authenticator = None
 
         if self.context is not None:
             self.context.term()

@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.zeromq.SocketType;
+import org.zeromq.ZAuth;
 import org.zeromq.ZContext;
 import org.zeromq.ZMQ;
 import org.zeromq.ZMQ.Poller;
@@ -31,6 +32,7 @@ public class ZmqBroker implements AutoCloseable {
     private volatile Thread loopThread;
 
     private ZContext context;
+    private ZAuth zAuth;
     private Poller poller;
 
     // Frontend (entrada desde Senders)
@@ -115,6 +117,13 @@ public class ZmqBroker implements AutoCloseable {
         int basePort = this.config.getPort();
 
         this.context = new ZContext();
+
+        if (this.config.isUseEncryption()) {
+            String clientKeysDir = ZmqSecurityHelper.requireClientKeysDir(this.config);
+            this.zAuth = new ZAuth(this.context);
+            this.zAuth.configureCurve(clientKeysDir);
+            LOGGER.info("ZMQ ZAP authenticator started (curveClientKeysDir={})", clientKeysDir);
+        }
 
         this.reqSocketFront = this.context.createSocket(SocketType.ROUTER);
         this.pubSocketFront = this.context.createSocket(SocketType.XSUB);
@@ -314,6 +323,15 @@ public class ZmqBroker implements AutoCloseable {
         if (this.broadcastSocketBack != null) {
             this.broadcastSocketBack.close();
             this.broadcastSocketBack = null;
+        }
+
+        if (this.zAuth != null) {
+            try {
+                this.zAuth.close();
+            } catch (Exception e) {
+                LOGGER.warn("Error closing ZMQ ZAP authenticator: {}", e.getMessage());
+            }
+            this.zAuth = null;
         }
 
         if (this.context != null) {
