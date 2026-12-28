@@ -100,63 +100,89 @@ public class GRPCServiceImpl extends GrpcTestServiceGrpc.GrpcTestServiceImplBase
     }
 
     @Override
-    public void send(VarPackageEnvelope request, StreamObserver<EmptyMsg> responseObserver) {
-        String topic = request.getTopic();
-        if (topic == null || topic.isBlank()) {
-            LOGGER.warn("Mensaje sin topic válido recibido en send()");
-            responseObserver.onError(Status.INVALID_ARGUMENT
-                    .withDescription("Topic must not be blank")
-                    .asRuntimeException());
-            return;
-        }
+    public StreamObserver<VarPackageEnvelope> send(StreamObserver<EmptyMsg> responseObserver) {
+        return new StreamObserver<VarPackageEnvelope>() {
+            private boolean terminated = false;
 
-        if (!request.hasData() || request.getData().getData().size() < MessageEnvelope.HEADER_SIZE) {
-            LOGGER.warn("Malformed package sent to {}", topic);
-            responseObserver.onError(Status.INVALID_ARGUMENT
-                    .withDescription("Malformed package")
-                    .asRuntimeException());
-            return;
-        }
+            @Override
+            public void onNext(VarPackageEnvelope request) {
+                if (terminated) {
+                    return;
+                }
 
-        List<StreamObserver<VarPackageEnvelope>> recipients;
-        synchronized (lock) {
-            Set<StreamObserver<VarPackageEnvelope>> uniqueRecipients =
-                    Collections.newSetFromMap(new IdentityHashMap<>());
+                String topic = request.getTopic();
+                if (topic == null || topic.isBlank()) {
+                    LOGGER.warn("Mensaje sin topic válido recibido en send()");
+                    terminated = true;
+                    responseObserver.onError(Status.INVALID_ARGUMENT
+                            .withDescription("Topic must not be blank")
+                            .asRuntimeException());
+                    return;
+                }
 
-            if (BROADCAST_DIRECTION.equals(topic)) {
-                uniqueRecipients.addAll(observerTopics.keySet());
-            } else {
-                Set<StreamObserver<VarPackageEnvelope>> subscribers = topicSubscribers.get(topic);
-                if (subscribers != null) {
-                    uniqueRecipients.addAll(subscribers);
+                if (!request.hasData() || request.getData().getData().size() < MessageEnvelope.HEADER_SIZE) {
+                    LOGGER.warn("Malformed package sent to {}", topic);
+                    terminated = true;
+                    responseObserver.onError(Status.INVALID_ARGUMENT
+                            .withDescription("Malformed package")
+                            .asRuntimeException());
+                    return;
+                }
+
+                List<StreamObserver<VarPackageEnvelope>> recipients;
+                synchronized (lock) {
+                    Set<StreamObserver<VarPackageEnvelope>> uniqueRecipients =
+                            Collections.newSetFromMap(new IdentityHashMap<>());
+
+                    if (BROADCAST_DIRECTION.equals(topic)) {
+                        uniqueRecipients.addAll(observerTopics.keySet());
+                    } else {
+                        Set<StreamObserver<VarPackageEnvelope>> subscribers = topicSubscribers.get(topic);
+                        if (subscribers != null) {
+                            uniqueRecipients.addAll(subscribers);
+                        }
+                    }
+                    recipients = new ArrayList<>(uniqueRecipients);
+                }
+
+                if (recipients.isEmpty()) {
+                    terminated = true;
+                    responseObserver.onError(Status.NOT_FOUND
+                            .withDescription("Receiver '" + topic + "' not connected")
+                            .asRuntimeException());
+                    return;
+                }
+
+                boolean failed = false;
+                for (StreamObserver<VarPackageEnvelope> recipient : recipients) {
+                    if (!safeSend(topic, recipient, request)) {
+                        failed = true;
+                    }
+                }
+
+                if (failed) {
+                    terminated = true;
+                    responseObserver.onError(Status.UNAVAILABLE
+                            .withDescription("One or more receivers for '" + topic + "' disconnected; delivery may be partial")
+                            .asRuntimeException());
                 }
             }
-            recipients = new ArrayList<>(uniqueRecipients);
-        }
 
-        if (recipients.isEmpty()) {
-            responseObserver.onError(Status.NOT_FOUND
-                    .withDescription("Receiver '" + topic + "' not connected")
-                    .asRuntimeException());
-            return;
-        }
-
-        boolean failed = false;
-        for (StreamObserver<VarPackageEnvelope> recipient : recipients) {
-            if (!safeSend(topic, recipient, request)) {
-                failed = true;
+            @Override
+            public void onError(Throwable t) {
+                terminated = true;
+                LOGGER.warn("Error en el stream de envío gRPC: {}", t.getMessage());
             }
-        }
 
-        if (failed) {
-            responseObserver.onError(Status.UNAVAILABLE
-                    .withDescription("One or more receivers for '" + topic + "' disconnected; delivery may be partial")
-                    .asRuntimeException());
-            return;
-        }
-
-        responseObserver.onNext(EmptyMsg.getDefaultInstance());
-        responseObserver.onCompleted();
+            @Override
+            public void onCompleted() {
+                if (!terminated) {
+                    terminated = true;
+                    responseObserver.onNext(EmptyMsg.getDefaultInstance());
+                    responseObserver.onCompleted();
+                }
+            }
+        };
     }
 
     private boolean isUnicastTopic(String topic) {

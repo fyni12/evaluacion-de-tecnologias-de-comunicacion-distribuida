@@ -1,9 +1,14 @@
 import json
+import logging
 from pathlib import Path
+import queue
 import sys
-from typing import Optional, Set
+import threading
+from typing import Iterator, Optional, Set
 
 import grpc
+
+logger = logging.getLogger(__name__)
 
 _GRPC_DIR = str(Path(__file__).resolve().parent)
 if _GRPC_DIR not in sys.path:
@@ -32,6 +37,9 @@ class GrpcSenderStrategy(SenderStrategy):
         self.channel: Optional[grpc.Channel] = None
         self.stub: Optional[test_pb2_grpc.GrpcTestServiceStub] = None
         self._metadata: Optional[list[tuple[str, str]]] = None
+        self._stream_lock = threading.Lock()
+        self._send_queue: Optional["queue.Queue[Optional[test_pb2.VarPackageEnvelope]]"] = None
+        self._send_future: Optional[grpc.Future] = None
 
     @property
     def capabilities(self) -> Set[Capability]:
@@ -89,6 +97,8 @@ class GrpcSenderStrategy(SenderStrategy):
             if self.config.auth_token
             else None
         )
+        with self._stream_lock:
+            self._open_stream_locked()
 
     def _build_channel_credentials(self) -> grpc.ChannelCredentials:
         root_certs = None
@@ -116,6 +126,25 @@ class GrpcSenderStrategy(SenderStrategy):
             certificate_chain=cert_chain,
         )
 
+    @staticmethod
+    def _request_iterator(
+        send_queue: "queue.Queue[Optional[test_pb2.VarPackageEnvelope]]",
+    ) -> Iterator[test_pb2.VarPackageEnvelope]:
+        while True:
+            envelope = send_queue.get()
+            if envelope is None:
+                break
+            yield envelope
+
+    def _open_stream_locked(self) -> None:
+        assert self.stub is not None
+        send_queue: "queue.Queue[Optional[test_pb2.VarPackageEnvelope]]" = queue.Queue()
+        self._send_queue = send_queue
+        self._send_future = self.stub.send.future(
+            self._request_iterator(send_queue),
+            metadata=self._metadata,
+        )
+
     def _send_envelope(self, payload: bytes, topic: str, priority: int) -> None:
         if self.stub is None:
             raise RuntimeError("El sender no está iniciado. Llama a start() primero.")
@@ -126,7 +155,15 @@ class GrpcSenderStrategy(SenderStrategy):
             data=packet,
             topic=topic,
         )
-        self.stub.send(envelope, metadata=self._metadata)
+        with self._stream_lock:
+            if self._send_queue is None or self._send_future is None:
+                raise RuntimeError("El stream de envío gRPC está cerrado.")
+            if self._send_future.done():
+                err = self._send_future.exception()
+                if err is not None:
+                    raise err
+                raise RuntimeError("El stream de envío gRPC ya ha finalizado.")
+            self._send_queue.put(envelope)
 
     def send_unicast(self, payload: bytes, priority: int = 0) -> None:
         unicast_name = str(self.config.extra_params.get("unicastName", "receiver-1"))
@@ -142,10 +179,26 @@ class GrpcSenderStrategy(SenderStrategy):
         self._send_envelope(payload, topic, priority)
 
     def flush(self, timeout: float = 5.0) -> None:
-        # Las llamadas unary send() ya confirman entrega en el broker de forma síncrona.
-        pass
+        with self._stream_lock:
+            send_queue = self._send_queue
+            send_future = self._send_future
+            self._send_queue = None
+            self._send_future = None
+            if send_queue is not None:
+                send_queue.put(None)
+
+        if send_future is not None:
+            try:
+                send_future.result(timeout=timeout)
+            except grpc.FutureTimeoutError:
+                send_future.cancel()
+                raise
 
     def close(self) -> None:
+        try:
+            self.flush(timeout=5.0)
+        except Exception as exc:
+            logger.warning("Error al vaciar el stream gRPC durante close(): %s", exc)
         if self.channel is not None:
             self.channel.close()
             self.channel = None

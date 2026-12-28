@@ -131,48 +131,49 @@ class GrpcServicerImp(test_pb2_grpc.GrpcTestServiceServicer):
 
     def send(
         self,
-        request: test_pb2.VarPackageEnvelope,
+        request_iterator: Iterator[test_pb2.VarPackageEnvelope],
         context: grpc.ServicerContext,
     ) -> test_pb2.EmptyMsg:
-        topic = request.topic
-        if not topic or not topic.strip():
-            logger.warning("Mensaje sin topic válido recibido en send()")
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Topic must not be blank")
+        for request in request_iterator:
+            topic = request.topic
+            if not topic or not topic.strip():
+                logger.warning("Mensaje sin topic válido recibido en send()")
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Topic must not be blank")
 
-        if not request.HasField("data") or len(request.data.data) < MessageEnvelope.HEADER_SIZE:
-            logger.warning("Malformed package sent to %s", topic)
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Malformed package")
+            if not request.HasField("data") or len(request.data.data) < MessageEnvelope.HEADER_SIZE:
+                logger.warning("Malformed package sent to %s", topic)
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Malformed package")
 
-        with self._lock:
-            if topic == self.BROADCAST_DIRECTION:
-                recipients = list(self._all_subscribers)
-            else:
-                recipients = list(self._topic_subscribers.get(topic, ()))
+            with self._lock:
+                if topic == self.BROADCAST_DIRECTION:
+                    recipients = list(self._all_subscribers)
+                else:
+                    recipients = list(self._topic_subscribers.get(topic, ()))
 
-        if not recipients:
-            context.abort(
-                grpc.StatusCode.NOT_FOUND,
-                f"Receiver '{topic}' not connected",
-            )
+            if not recipients:
+                context.abort(
+                    grpc.StatusCode.NOT_FOUND,
+                    f"Receiver '{topic}' not connected",
+                )
 
-        failed = False
-        for recipient in recipients:
-            if recipient.closed or not recipient.context.is_active():
-                failed = True
-                self._remove_subscriber(recipient)
-                logger.warning("Receiver for '%s' disconnected during send", topic)
-                continue
-            try:
-                recipient.message_queue.put_nowait(request)
-            except Exception:
-                failed = True
-                self._remove_subscriber(recipient)
-                logger.warning("Receiver for '%s' disconnected during send", topic)
+            failed = False
+            for recipient in recipients:
+                if recipient.closed or not recipient.context.is_active():
+                    failed = True
+                    self._remove_subscriber(recipient)
+                    logger.warning("Receiver for '%s' disconnected during send", topic)
+                    continue
+                try:
+                    recipient.message_queue.put_nowait(request)
+                except Exception:
+                    failed = True
+                    self._remove_subscriber(recipient)
+                    logger.warning("Receiver for '%s' disconnected during send", topic)
 
-        if failed:
-            context.abort(
-                grpc.StatusCode.UNAVAILABLE,
-                f"One or more receivers for '{topic}' disconnected; delivery may be partial",
-            )
+            if failed:
+                context.abort(
+                    grpc.StatusCode.UNAVAILABLE,
+                    f"One or more receivers for '{topic}' disconnected; delivery may be partial",
+                )
 
         return test_pb2.EmptyMsg()

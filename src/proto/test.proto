@@ -22,5 +22,5 @@ service GrpcTestService {
   // Recibe los mensajes publicados en los topics de la suscripción.
   rpc subscribe(Subscription) returns (stream VarPackageEnvelope);
   // Una respuesta correcta confirma que el broker ha aceptado el mensaje.
-  rpc send(VarPackageEnvelope) returns (EmptyMsg);
+  rpc send(stream VarPackageEnvelope) returns (EmptyMsg);
 }

@@ -6,11 +6,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import com.google.protobuf.ByteString;
 
-import es.unileon.tfg.communications.grpc.GrpcTestServiceGrpc.GrpcTestServiceBlockingStub;
+import es.unileon.tfg.communications.grpc.GrpcTestServiceGrpc.GrpcTestServiceStub;
+import es.unileon.tfg.communications.grpc.Test.EmptyMsg;
 import es.unileon.tfg.communications.grpc.Test.VarPackage;
 import es.unileon.tfg.communications.grpc.Test.VarPackageEnvelope;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
@@ -24,6 +26,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.TlsChannelCredentials;
 import io.grpc.stub.MetadataUtils;
+import io.grpc.stub.StreamObserver;
 
 public class GRPCClient extends SenderStrategy {
 
@@ -33,8 +36,12 @@ public class GRPCClient extends SenderStrategy {
     private static final Metadata.Key<String> AUTHORIZATION_KEY =
             Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
 
+    private final Object streamLock = new Object();
     private ManagedChannel channel;
-    private GrpcTestServiceBlockingStub blockingStub;
+    private GrpcTestServiceStub asyncStub;
+    private StreamObserver<VarPackageEnvelope> requestObserver;
+    private CompletableFuture<Void> streamDoneFuture;
+    
 
     public GRPCClient(EndpointConfig config) {
         super(config);
@@ -67,14 +74,17 @@ public class GRPCClient extends SenderStrategy {
 
         waitForChannelReady(this.channel, 5000);
 
-        GrpcTestServiceBlockingStub stub = GrpcTestServiceGrpc.newBlockingStub(channel);
+        GrpcTestServiceStub stub = GrpcTestServiceGrpc.newStub(channel);
         String token = config.getAuthToken();
         if (token != null && !token.isBlank()) {
             Metadata headers = new Metadata();
             headers.put(AUTHORIZATION_KEY, "Bearer " + token);
             stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
         }
-        this.blockingStub = stub;
+        this.asyncStub = stub;
+        synchronized (streamLock) {
+            openStreamLocked();
+        }
         LOGGER.info("gRPC client started");
     }
 
@@ -128,8 +138,29 @@ public class GRPCClient extends SenderStrategy {
         }
     }
 
-    private void sendEnvelope(byte[] payload, String topic, int priority) {
-        if (blockingStub == null) {
+    private void openStreamLocked() {
+        CompletableFuture<Void> doneFuture = new CompletableFuture<>();
+        this.streamDoneFuture = doneFuture;
+        this.requestObserver = asyncStub.send(new StreamObserver<EmptyMsg>() {
+            @Override
+            public void onNext(EmptyMsg value) {
+                // Confirmación recibida al completar el stream.
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                doneFuture.completeExceptionally(t);
+            }
+
+            @Override
+            public void onCompleted() {
+                doneFuture.complete(null);
+            }
+        });
+    }
+
+    private void sendEnvelope(byte[] payload, String topic, int priority) throws Exception {
+        if (asyncStub == null) {
             throw new IllegalStateException("GRPCClient no está iniciado");
         }
         byte[] packed = wrap(payload, priority);
@@ -142,45 +173,87 @@ public class GRPCClient extends SenderStrategy {
                 .setTopic(topic)
                 .build();
 
-        blockingStub.send(envelope);
+        synchronized (streamLock) {
+            if (requestObserver == null) {
+                throw new IllegalStateException("El stream de envío gRPC está cerrado");
+            }
+            if (streamDoneFuture != null && streamDoneFuture.isCompletedExceptionally()) {
+                try {
+                    streamDoneFuture.get();
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof Exception ex) {
+                        throw ex;
+                    }
+                    throw new RuntimeException("Error en el stream de envío gRPC", cause);
+                }
+            }
+            requestObserver.onNext(envelope);
+        }
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) {
+    public void sendUnicast(byte[] payload, int priority) throws Exception {
         String unicastName = config.getExtraParams()
                 .getOrDefault("unicastName", "receiver-1").toString();
         sendEnvelope(payload, unicastName, priority);
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) {
+    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
         sendEnvelope(payload, "multicast." + group, priority);
     }
 
     @Override
-    public void sendBroadcast(byte[] payload, int priority) {
+    public void sendBroadcast(byte[] payload, int priority) throws Exception {
         sendEnvelope(payload, BROADCAST_DIRECTION, priority);
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) {
+    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
         sendEnvelope(payload, topic, priority);
     }
 
     @Override
-    public void flush(double timeoutSeconds) {
-        // Las llamadas unary send() ya confirman entrega en el broker de forma síncrona.
+    public void flush(double timeoutSeconds) throws Exception {
+        CompletableFuture<Void> doneFuture;
+        synchronized (streamLock) {
+            StreamObserver<VarPackageEnvelope> observerToComplete = this.requestObserver;
+            doneFuture = this.streamDoneFuture;
+            this.requestObserver = null;
+            this.streamDoneFuture = null;
+            if (observerToComplete != null && (doneFuture == null || !doneFuture.isDone())) {
+                observerToComplete.onCompleted();
+            }
+        }
+        if (doneFuture != null) {
+            long timeoutMs = Math.max(1L, (long) (timeoutSeconds * 1000.0));
+            try {
+                doneFuture.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception ex) {
+                    throw ex;
+                }
+                throw new RuntimeException("Error en el stream de envío gRPC", cause);
+            }
+        }
     }
 
     @Override
     public void close() throws Exception {
+        try {
+            flush(5.0);
+        } catch (Exception e) {
+            LOGGER.warn("Error al vaciar el stream gRPC durante close(): {}", e.getMessage());
+        }
         if (channel != null && !channel.isShutdown()) {
             channel.shutdown();
             if (!channel.awaitTermination(5, TimeUnit.SECONDS)) {
                 channel.shutdownNow();
             }
             channel = null;
-            blockingStub = null;
+            asyncStub = null;
         }
     }
 }
