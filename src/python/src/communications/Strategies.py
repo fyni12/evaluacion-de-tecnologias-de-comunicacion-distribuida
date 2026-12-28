@@ -5,6 +5,7 @@ from typing import Callable, Optional, Dict, Any, Set, final
 import logging
 import time
 import struct
+import threading
 
 
 
@@ -32,10 +33,10 @@ class Capability(Enum):
     NATIVE_ENCRYPTION = auto()
 
 class Reliability(Enum):
-    NONE=auto(),
-    AT_MOST_ONE=auto(),
-    AT_LEAST_ONE=auto(),
-    YES=auto()
+    NONE = auto()
+    AT_MOST_ONE = auto()
+    AT_LEAST_ONE = auto()
+    YES = auto()
 
 
 @dataclass
@@ -80,6 +81,8 @@ class MessageEnvelope:
 
     @classmethod
     def unpack(cls, raw_data: bytes) -> "MessageEnvelope":
+        if raw_data is None or len(raw_data) < cls.HEADER_SIZE:
+            raise ValueError(f"Invalid envelope: at least {cls.HEADER_SIZE} bytes are required")
         seq_id, ts_ns, priority = struct.unpack(cls._HEADER_FMT, raw_data[:cls.HEADER_SIZE])
         return cls(
             seq_id=seq_id,
@@ -98,6 +101,13 @@ class SenderStrategy(ABC):
             f"{type(self).__module__}.{type(self).__qualname__}"
         )
         self._seq_counter = 0
+        self._seq_lock = threading.Lock()
+
+    def __enter__(self) -> "SenderStrategy":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
 
     @property
     @abstractmethod
@@ -122,9 +132,11 @@ class SenderStrategy(ABC):
 
     def _wrap(self, payload: bytes, priority: int = 0) -> bytes:
         """Empaqueta el payload con timestamp y número de secuencia justo antes de enviar."""
-        self._seq_counter += 1
+        with self._seq_lock:
+            self._seq_counter += 1
+            seq_id = self._seq_counter
         env = MessageEnvelope(
-            seq_id=self._seq_counter,
+            seq_id=seq_id,
             timestamp_ns=time.time_ns(),
             priority=priority,
             payload=payload
