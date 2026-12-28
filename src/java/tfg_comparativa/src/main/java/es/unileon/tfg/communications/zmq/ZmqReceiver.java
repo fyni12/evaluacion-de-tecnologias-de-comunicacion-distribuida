@@ -34,6 +34,9 @@ public class ZmqReceiver extends ReceiverStrategy {
     private Socket pubsubSocket;
 
     private volatile boolean running = false;
+    private Thread loopThread;
+    private byte[] multiFilter;
+    private byte[] pubsubFilter;
 
     public ZmqReceiver(EndpointConfig config, Consumer<MessageEnvelope> onMessage) {
         super(config, onMessage);
@@ -74,16 +77,20 @@ public class ZmqReceiver extends ReceiverStrategy {
         this.poller.register(this.pubsubSocket, Poller.POLLIN);
 
         if (topology == Topology.MULTICAST && topicOrGroup != null) {
+            this.multiFilter = topicOrGroup.getBytes(StandardCharsets.UTF_8);
             this.multiSocket.subscribe(topicOrGroup);
         }
         if (topology == Topology.PUBSUB && topicOrGroup != null) {
+            this.pubsubFilter = topicOrGroup.getBytes(StandardCharsets.UTF_8);
             this.pubsubSocket.subscribe(topicOrGroup);
         }
         this.broadcastSocket.subscribe("");
 
         this.running = true;
         LOGGER.info("receiver started");
-        this.loop();
+        this.loopThread = new Thread(this::loop, "zmq-receiver-loop");
+        this.loopThread.setDaemon(true);
+        this.loopThread.start();
     }
 
     private void configureReceiverSocket(Socket socket) {
@@ -126,7 +133,7 @@ public class ZmqReceiver extends ReceiverStrategy {
 
                 // 1. Multicast (SUB): recibe [group, packed]
                 if (this.poller.pollin(1)) {
-                    receiveTopicFrameAndDispatch(this.multiSocket);
+                    receiveTopicFrameAndDispatch(this.multiSocket, this.multiFilter);
                 }
 
                 // 2. Broadcast (SUB): recibe [packed] (1 solo frame)
@@ -142,7 +149,7 @@ public class ZmqReceiver extends ReceiverStrategy {
 
                 // 3. Pub/Sub (SUB): recibe [topic, packed]
                 if (this.poller.pollin(3)) {
-                    receiveTopicFrameAndDispatch(this.pubsubSocket);
+                    receiveTopicFrameAndDispatch(this.pubsubSocket, this.pubsubFilter);
                 }
             }
         } catch (Exception e) {
@@ -153,7 +160,7 @@ public class ZmqReceiver extends ReceiverStrategy {
         }
     }
 
-    private void receiveTopicFrameAndDispatch(Socket subSocket) throws Exception {
+    private void receiveTopicFrameAndDispatch(Socket subSocket, byte[] expected) throws Exception {
         byte[] headerFrame = subSocket.recv(0);
         if (headerFrame == null) {
             return;
@@ -161,6 +168,10 @@ public class ZmqReceiver extends ReceiverStrategy {
         byte[] packed = subSocket.hasReceiveMore() ? subSocket.recv(0) : null;
         while (subSocket.hasReceiveMore()) {
             subSocket.recv(0);
+        }
+        // SUB filtering is prefix-based; keep only exact topic/group matches
+        if (expected != null && !java.util.Arrays.equals(headerFrame, expected)) {
+            return;
         }
         if (packed != null) {
             dispatch(MessageEnvelope.unpack(packed));
@@ -208,6 +219,11 @@ public class ZmqReceiver extends ReceiverStrategy {
     @Override
     public void doClose() throws Exception {
         this.running = false;
+        Thread t = this.loopThread;
+        if (t != null && t != Thread.currentThread()) {
+            t.join(3000);
+        }
+        this.loopThread = null;
     }
 
 }
