@@ -17,6 +17,8 @@ from communications.gRPC.GRPCServiceImpl import GrpcServicerImp
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_SIZE_BYTES = 16 * 1024 * 1024
+# Each subscribe stream holds a worker; Java's default executor is unbounded, so keep this high
+MAX_WORKERS = 256
 
 
 class GRPCServer:
@@ -36,7 +38,7 @@ class GRPCServer:
         ]
 
         self.server = grpc.server(
-            futures.ThreadPoolExecutor(max_workers=10),
+            futures.ThreadPoolExecutor(max_workers=MAX_WORKERS),
             options=options,
         )
         test_pb2_grpc.add_GrpcTestServiceServicer_to_server(
