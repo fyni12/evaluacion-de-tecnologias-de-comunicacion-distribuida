@@ -15,7 +15,6 @@ from communications.Strategies import (
     EndpointConfig,
     Reliability,
     SenderStrategy,
-    TransmissionMode,
 )
 from communications.cyclonedds.es.unileon.tfg.communications.dds import VarPackage
 

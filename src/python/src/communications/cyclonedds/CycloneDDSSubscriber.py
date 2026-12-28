@@ -17,7 +17,6 @@ from communications.Strategies import (
     MessageEnvelope,
     Reliability,
     ReceiverStrategy,
-    TransmissionMode,
     Topology
 )
 from communications.cyclonedds.es.unileon.tfg.communications.dds import VarPackage

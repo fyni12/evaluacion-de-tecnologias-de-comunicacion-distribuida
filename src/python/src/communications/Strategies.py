@@ -16,11 +16,6 @@ class Topology(Enum):
     PUBSUB = "pubsub"         # Publisher -> Topic -> Subscriber[cite: 6]
 
 
-class TransmissionMode(Enum):
-    UNARY = "unary"           # Petición-respuesta / Confirmación síncrona por mensaje
-    STREAM = "stream"         # Flujo continuo / Asíncrono de alto throughput
-
-
 class Capability(Enum):
     UNICAST = auto()
     MULTICAST = auto()
@@ -44,7 +39,6 @@ class EndpointConfig:
     """Se carga directamente desde tus archivos de experimento (.yaml)[cite: 9]"""
     host: str
     port: int
-    mode: TransmissionMode = TransmissionMode.STREAM
     
     # Escenario 7: Seguridad a nivel de transporte/sesión
     use_encryption: bool = False

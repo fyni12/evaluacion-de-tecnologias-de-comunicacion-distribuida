@@ -4,12 +4,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 import es.unileon.tfg.communications.strategies.enums.Reliability;
-import es.unileon.tfg.communications.strategies.enums.TransmissionMode;
 
 public class EndpointConfig {
     private String host;
     private int port;
-    private TransmissionMode mode = TransmissionMode.STREAM;
 
     private boolean useEncryption = false;
     private String certPath;
@@ -33,8 +31,6 @@ public class EndpointConfig {
     public void setHost(String host) { this.host = host; }
     public int getPort() { return port; }
     public void setPort(int port) { this.port = port; }
-    public TransmissionMode getMode() { return mode; }
-    public void setMode(TransmissionMode mode) { this.mode = mode; }
     public boolean isUseEncryption() { return useEncryption; }
     public void setUseEncryption(boolean useEncryption) { this.useEncryption = useEncryption; }
     public String getCertPath() { return certPath; }

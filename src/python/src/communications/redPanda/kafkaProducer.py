@@ -6,7 +6,6 @@ from communications.Strategies import (
     Capability,
     EndpointConfig,
     SenderStrategy,
-    TransmissionMode,
     Reliability
 )
 
