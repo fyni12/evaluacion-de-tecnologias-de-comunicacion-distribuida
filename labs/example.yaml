@@ -19,8 +19,11 @@ nodes:                        # containers started in Docker Swarm
     replicas: 1
   - name: broker              # not started for brokerless technologies (cyclonedds)
     role: broker
-    language: python          # grpc, zeromq: java | python; fastapi: python only;
-    host: node-c              # ignored by rabbitmq and redpanda (they use their own image)
+    image:                    # prebuilt images; if the technology is listed, language is ignored
+      rabbitmq: tfg/rabbitmq:latest   # built from src/docker/rabbitMQ
+      redpanda: tfg/redpanda:latest   # built from src/docker/redpanda
+    language: python          # for the rest. grpc, zeromq: java | python; fastapi: python only
+    host: node-c
     replicas: 1
 
 topology:
@@ -28,6 +31,7 @@ topology:
   target: bench               # TARGET: receiver, group or topic name (not used by broadcast)
 
 message:
+  # Java reuses one payload: random bytes, UTF-8 text or the complete file contents.
   type: random                # MSG_TYPE: random | msg | file
   size: 200B                  # MSG_SIZE: only for random (B, KB, MB)
   # text: "hello"             # MSG_TEXT: only for msg
