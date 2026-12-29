@@ -20,20 +20,37 @@ logger = logging.getLogger(__name__)
 class KafkaConsumer(ReceiverStrategy):
     """Implementación de ReceiverStrategy sobre Redpanda / Kafka."""
 
+    _BROADCAST_TOPIC = "comms.broadcast"
+    _MULTICAST_TOPIC_PREFIX = "comms.multicast."
+    _UNICAST_TOPIC_PREFIX = "comms.unicast."
+    _DEFAULT_UNICAST_NAME = "receiver-1"
+
     def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]):
         super().__init__(config, on_message)
         self.consumer: Optional[Consumer] = None
         self._stop_event = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
 
+    def _resolve_unicast_name(self, topic_or_group: Optional[str]) -> str:
+        if topic_or_group is not None and topic_or_group.strip():
+            return topic_or_group.strip()
+        if self.config.extra_params:
+            raw_name = self.config.extra_params.get("unicastName")
+            if raw_name is not None and str(raw_name).strip():
+                return str(raw_name).strip()
+        return self._DEFAULT_UNICAST_NAME
+
     def _do_start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:
-       
-        if topology == Topology.MULTICAST:
+        if topology == Topology.UNICAST:
+            unicast_name = self._resolve_unicast_name(topic_or_group)
+            topic = f"{self._UNICAST_TOPIC_PREFIX}{unicast_name}"
+            group_id = f"benchmark-unicast-{unicast_name}"
+        elif topology == Topology.MULTICAST:
             group_name = topic_or_group or "default"
-            topic = f"comms.multicast.{group_name}"
+            topic = f"{self._MULTICAST_TOPIC_PREFIX}{group_name}"
             group_id = f"benchmark-multicast-{group_name}-{uuid.uuid4()}"
         elif topology == Topology.BROADCAST:
-            topic = "comms.broadcast"
+            topic = self._BROADCAST_TOPIC
             group_id = f"benchmark-broadcast-{uuid.uuid4()}"  # Group único -> cada nodo recibe todos los mensajes
         elif topology == Topology.PUBSUB:
             if not topic_or_group:
@@ -54,6 +71,7 @@ class KafkaConsumer(ReceiverStrategy):
         }
 
         extra = dict(self.config.extra_params) if self.config.extra_params else {}
+        extra.pop("unicastName", None)
         sasl_user = str(extra.pop("saslUsername", "") or "").strip()
         sasl_pass = str(extra.pop("saslPassword", "") or "").strip()
         sasl_mechanism = str(extra.pop("saslMechanism", "SCRAM-SHA-256") or "SCRAM-SHA-256").strip()
@@ -84,14 +102,18 @@ class KafkaConsumer(ReceiverStrategy):
 
         conf.update(extra)
 
+        topics = [topic]
+        if topology != Topology.BROADCAST and topic != self._BROADCAST_TOPIC:
+            topics.append(self._BROADCAST_TOPIC)
+
         # 3. Instanciar, suscribir y lanzar el hilo de lectura continua
         self.consumer = Consumer(conf)
-        self.consumer.subscribe([topic])
+        self.consumer.subscribe(topics)
 
         self._stop_event.clear()
         self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True) #esto es porque pool es un proceso bloqueante
         self._poll_thread.start()
-        logger.info("KafkaConsumer iniciado | topología=%s | topic='%s' | group_id='%s'", topology.value, topic, group_id)
+        logger.info("KafkaConsumer started | topology=%s | topics=%s | group_id='%s'", topology.value, topics, group_id)
 
     def _poll_loop(self) -> None:
         delivery_mode = self.config.reliable

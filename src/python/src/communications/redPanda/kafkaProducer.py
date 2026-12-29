@@ -19,8 +19,10 @@ class KafkaProducer(SenderStrategy):
 
     '''No se garantiza la entrega de los mensajes, pero es significativamente mas rapido'''
 
-    _broadcastTopic = "comms.broadcast";
+    _broadcastTopic = "comms.broadcast"
     _multicastTopic = "comms.multicast."
+    _unicastTopic = "comms.unicast."
+    _DEFAULT_UNICAST_NAME = "receiver-1"
     # Kafka has no per-message TTL: the TTL travels in a header and the consumer drops expired records.
     _TTL_HEADER = "ttl-ms"
     
@@ -33,6 +35,7 @@ class KafkaProducer(SenderStrategy):
     @property
     def capabilities(self) -> Set[Capability]:
         return {
+            Capability.UNICAST,
             Capability.PUBSUB,
             Capability.BROADCAST,
             Capability.MULTICAST,
@@ -53,6 +56,7 @@ class KafkaProducer(SenderStrategy):
         }
 
         extra = dict(self.config.extra_params) if self.config.extra_params else {}
+        extra.pop("unicastName", None)
         sasl_user = str(extra.pop("saslUsername", "") or "").strip()
         sasl_pass = str(extra.pop("saslPassword", "") or "").strip()
         sasl_mechanism = str(extra.pop("saslMechanism", "SCRAM-SHA-256") or "SCRAM-SHA-256").strip()
@@ -108,8 +112,14 @@ class KafkaProducer(SenderStrategy):
             )
 
 
-    def send_unicast(self, payload, priority = 0):
-        raise NotImplementedError("Kafka es pubsub y no soporta unicast nativo")
+    def send_unicast(self, payload: bytes, priority: int = 0) -> None:
+        raw_name = self.config.extra_params.get("unicastName") if self.config.extra_params else None
+        unicast_name = (
+            str(raw_name).strip()
+            if raw_name is not None and str(raw_name).strip()
+            else self._DEFAULT_UNICAST_NAME
+        )
+        self._send_to_topic(payload=payload, topic=self._unicastTopic + unicast_name, priority=priority)
     
     def send_multicast(self, payload, group, priority = 0):
                 self._send_to_topic(payload=payload, topic=self._multicastTopic+group, priority=priority)

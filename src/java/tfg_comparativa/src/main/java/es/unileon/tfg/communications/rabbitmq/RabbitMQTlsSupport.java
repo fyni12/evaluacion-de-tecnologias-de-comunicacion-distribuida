@@ -68,7 +68,7 @@ final class RabbitMQTlsSupport {
         return context;
     }
 
-    @SuppressWarnings("unchecked")
+    
     private static Collection<? extends Certificate> readCertificates(CertificateFactory factory, String path)
             throws IOException, GeneralSecurityException {
         return factory.generateCertificates(new ByteArrayInputStream(Files.readAllBytes(Path.of(path))));
