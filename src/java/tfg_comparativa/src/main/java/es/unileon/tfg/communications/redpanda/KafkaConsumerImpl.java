@@ -2,7 +2,8 @@ package es.unileon.tfg.communications.redpanda;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,16 +44,22 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
         String groupId;
 
         switch (topology) {
+            case UNICAST:
+                String unicastName = resolveUnicastName(topicOrGroup);
+                topic = KafkaProducerImpl.UNICAST_TOPIC_PREFIX + unicastName;
+                groupId = "benchmark-unicast-" + unicastName;
+                break;
+
             case MULTICAST:
                 String groupName = (topicOrGroup != null && !topicOrGroup.isEmpty()) ? topicOrGroup : "default";
-                topic = "comms.multicast." + groupName;
+                topic = KafkaProducerImpl.MULTICAST_TOPIC_PREFIX + groupName;
                 groupId = "benchmark-multicast-" + groupName + "-" + UUID.randomUUID();// le añadimos randomuuid para
                                                                                        // asegurarnos de que todos los
                                                                                        // consumers lo reciban
                 break;
 
             case BROADCAST:
-                topic = "comms.broadcast";
+                topic = KafkaProducerImpl.BROADCAST_TOPIC;
                 groupId = "benchmark-broadcast-" + UUID.randomUUID(); // Group único -> cada nodo recibe todos
                 break;
 
@@ -107,14 +114,21 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
             this.config.getExtraParams().forEach((k, v) -> {
                 if (!KafkaSslSupport.EXTRA_SASL_USERNAME.equals(k)
                         && !KafkaSslSupport.EXTRA_SASL_PASSWORD.equals(k)
-                        && !KafkaSslSupport.EXTRA_SASL_MECHANISM.equals(k)) {
+                        && !KafkaSslSupport.EXTRA_SASL_MECHANISM.equals(k)
+                        && !KafkaProducerImpl.EXTRA_UNICAST_NAME.equals(k)) {
                     props.put(k, v);
                 }
             });
         }
 
+        List<String> topics = new ArrayList<>();
+        topics.add(topic);
+        if (topology != Topology.BROADCAST && !KafkaProducerImpl.BROADCAST_TOPIC.equals(topic)) {
+            topics.add(KafkaProducerImpl.BROADCAST_TOPIC);
+        }
+
         this.consumer = new KafkaConsumer<String, byte[]>(props);
-        this.consumer.subscribe(Collections.singletonList(topic));
+        this.consumer.subscribe(topics);
 
         this.stopEvent.set(false);
         this.pollThread = new Thread(() -> {
@@ -127,9 +141,22 @@ public class KafkaConsumerImpl extends ReceiverStrategy {
         this.pollThread.setDaemon(true); // Hilo demonio igual que daemon=True en Python
         this.pollThread.start();
 
-        LOGGER.info("KafkaConsumer iniciado | topología={} | topic='{}' | group_id='{}'",
-                topology.name(), topic, groupId);
+        LOGGER.info("KafkaConsumer started | topology={} | topics={} | group_id='{}'",
+                topology.name(), topics, groupId);
 
+    }
+
+    private String resolveUnicastName(String topicOrGroup) {
+        if (topicOrGroup != null && !topicOrGroup.isBlank()) {
+            return topicOrGroup.trim();
+        }
+        if (this.config.getExtraParams() != null) {
+            Object rawUnicastName = this.config.getExtraParams().get(KafkaProducerImpl.EXTRA_UNICAST_NAME);
+            if (rawUnicastName != null && !rawUnicastName.toString().isBlank()) {
+                return rawUnicastName.toString().trim();
+            }
+        }
+        return KafkaProducerImpl.DEFAULT_UNICAST_NAME;
     }
 
     private void pollLoop() {

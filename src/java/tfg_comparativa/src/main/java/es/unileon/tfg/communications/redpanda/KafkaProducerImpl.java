@@ -22,8 +22,11 @@ import es.unileon.tfg.communications.strategies.enums.Reliability;
 
 public class KafkaProducerImpl extends SenderStrategy {
 
-    private final String broadcastTopic = "comms.broadcast";
-    private final String multicastTopic = "comms.multicast.";
+    static final String BROADCAST_TOPIC = "comms.broadcast";
+    static final String MULTICAST_TOPIC_PREFIX = "comms.multicast.";
+    static final String UNICAST_TOPIC_PREFIX = "comms.unicast.";
+    static final String EXTRA_UNICAST_NAME = "unicastName";
+    static final String DEFAULT_UNICAST_NAME = "receiver-1";
     // Kafka has no per-message TTL: the TTL travels in a header and the consumer drops expired records.
     static final String TTL_HEADER = "ttl-ms";
 
@@ -49,6 +52,7 @@ public class KafkaProducerImpl extends SenderStrategy {
     @Override
     public Set<Capability> getCapabilities() {
         return Set.of(
+                Capability.UNICAST,
                 Capability.BROADCAST,
                 Capability.MULTICAST,
                 Capability.PUBSUB,
@@ -83,7 +87,8 @@ public class KafkaProducerImpl extends SenderStrategy {
             this.config.getExtraParams().forEach((k, v) -> {
                 if (!KafkaSslSupport.EXTRA_SASL_USERNAME.equals(k)
                         && !KafkaSslSupport.EXTRA_SASL_PASSWORD.equals(k)
-                        && !KafkaSslSupport.EXTRA_SASL_MECHANISM.equals(k)) {
+                        && !KafkaSslSupport.EXTRA_SASL_MECHANISM.equals(k)
+                        && !EXTRA_UNICAST_NAME.equals(k)) {
                     config.put(k, v);
                 }
             });
@@ -98,17 +103,23 @@ public class KafkaProducerImpl extends SenderStrategy {
 
     @Override
     public void sendUnicast(byte[] payload, int priority) throws Exception {
-        throw new UnsupportedOperationException("Unimplemented method 'sendUnicast'");
+        Object rawUnicastName = (this.config.getExtraParams() != null)
+                ? this.config.getExtraParams().get(EXTRA_UNICAST_NAME)
+                : null;
+        String unicastName = (rawUnicastName != null && !rawUnicastName.toString().isBlank())
+                ? rawUnicastName.toString().trim()
+                : DEFAULT_UNICAST_NAME;
+        this.sendToTopic(payload, UNICAST_TOPIC_PREFIX + unicastName, priority);
     }
 
     @Override
     public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        this.sendToTopic(payload, this.multicastTopic + group, priority);
+        this.sendToTopic(payload, MULTICAST_TOPIC_PREFIX + group, priority);
     }
 
     @Override
     public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        this.sendToTopic(payload, broadcastTopic, priority);
+        this.sendToTopic(payload, BROADCAST_TOPIC, priority);
     }
 
     @Override

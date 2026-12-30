@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Dict, Optional, Set
 
@@ -24,6 +25,7 @@ class CycloneDDSPublisher (SenderStrategy):
             super().__init__(config=config)
             self.domainParticipant: Optional[DomainParticipant] = None
             self.partitionWriters: Dict[str, DataWriter] = {}
+            self._writers_lock = threading.Lock()
             self.sharedTopic: Optional[Topic] = None
             self.defaultWriterQos: Optional[Qos] = None
     
@@ -57,9 +59,11 @@ class CycloneDDSPublisher (SenderStrategy):
             self.logger.info("cyclone DDS publisher started")
 
         def _get_data_writer(self, partitionName: str) -> DataWriter:
-            if partitionName not in self.partitionWriters:
-                return self._create_data_writer(partitionName)
-            return self.partitionWriters[partitionName]
+            with self._writers_lock:
+                writer = self.partitionWriters.get(partitionName)
+                if writer is None:
+                    writer = self._create_data_writer(partitionName)
+                return writer
 
         def _wait_for_match(self, writer: DataWriter, partition_name: str, timeout: float = 2.0) -> None:
             deadline = time.monotonic() + timeout
