@@ -5,6 +5,7 @@ from .message_observable import MessageObservable
 from .network_observable import NetworkCounters, NetworkObservable
 from .observable import Observable
 from .ram_observable import RamObservable, RamSnapshot
+from .start_time_observable import StartTimeObservable
 
 __all__ = [
     "AbstractObservable",
@@ -17,4 +18,5 @@ __all__ = [
     "Observable",
     "RamObservable",
     "RamSnapshot",
+    "StartTimeObservable",
 ]

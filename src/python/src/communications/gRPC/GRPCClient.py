@@ -19,6 +19,7 @@ import test_pb2_grpc
 from communications.Strategies import (
     Capability,
     EndpointConfig,
+    MessageEnvelope,
     SenderStrategy,
 )
 
@@ -148,13 +149,13 @@ class GrpcSenderStrategy(SenderStrategy):
             metadata=self._metadata,
         )
 
-    def _send_envelope(self, payload: bytes, topic: str, priority: int) -> None:
+    def _send_envelope(self, envelope: MessageEnvelope, topic: str) -> None:
         if self.stub is None:
             raise RuntimeError("El sender no está iniciado. Llama a start() primero.")
 
-        packed = self._wrap(payload, priority)
+        packed = envelope.pack()
         packet = test_pb2.VarPackage(data=packed)
-        envelope = test_pb2.VarPackageEnvelope(
+        grpc_envelope = test_pb2.VarPackageEnvelope(
             data=packet,
             topic=topic,
         )
@@ -168,20 +169,20 @@ class GrpcSenderStrategy(SenderStrategy):
                 if err is not None:
                     raise err
                 raise RuntimeError("El stream de envío gRPC ya ha finalizado.")
-            self._send_queue.put(envelope)
+            self._send_queue.put(grpc_envelope)
 
-    def send_unicast(self, payload: bytes, priority: int = 0) -> None:
+    def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
         unicast_name = str(self.config.extra_params.get("unicastName", "receiver-1"))
-        self._send_envelope(payload, unicast_name, priority)
+        self._send_envelope(envelope, unicast_name)
 
-    def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
-        self._send_envelope(payload, f"multicast.{group}", priority)
+    def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
+        self._send_envelope(envelope, f"multicast.{group}")
 
-    def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
-        self._send_envelope(payload, self.BROADCAST_DIRECTION, priority)
+    def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
+        self._send_envelope(envelope, self.BROADCAST_DIRECTION)
 
-    def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-        self._send_envelope(payload, f"topic.{topic}", priority)
+    def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
+        self._send_envelope(envelope, f"topic.{topic}")
 
     def flush(self, timeout: float = 5.0) -> None:
         with self._stream_lock:

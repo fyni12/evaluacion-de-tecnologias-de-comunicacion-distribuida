@@ -70,17 +70,10 @@ class zmqClient(SenderStrategy):
         socket.tcp_keepalive_intvl = 3
         socket.tcp_keepalive_cnt = 3
 
-    def send_unicast(
-        self,
-        payload: bytes,
-        priority: int = 0,
-        targetId: Optional[str] = None,
-    ) -> None:
-        if targetId is None:
-            targetId = self.config.extra_params.get("targetId") or "receiver-1"
-
-        packed = self._wrap(payload, priority)
-        current_seq = MessageEnvelope.unpack(packed).seq_id
+    def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
+        targetId = self.config.extra_params.get("targetId") or "receiver-1"
+        packed = envelope.pack()
+        current_seq = envelope.seq_id
         retries_left = RETRIES
 
         self.reqSocket.send_multipart([targetId.encode("utf-8"), packed])
@@ -153,27 +146,26 @@ class zmqClient(SenderStrategy):
 
         self.reqSocket.send_multipart([targetId.encode("utf-8"), packed])
 
-    def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
+    def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
         if self.multiSocket is None: raise ValueError("multiSocket is null")
 
         if not group or not group.strip(): raise ValueError("group is not valid")
 
-
-        packed= self._wrap(payload=payload, priority=priority)
+        packed = envelope.pack()
         self.multiSocket.send_multipart([group.encode("utf-8"), packed])
 
-    def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
+    def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
         if self.broadcastSocket is None: raise ValueError("broadcastSocket is null")
-        
-        packed= self._wrap(payload=payload, priority=priority)
+
+        packed = envelope.pack()
         self.broadcastSocket.send(packed)
 
-    def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
+    def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
         if self.pubSocket is None: raise ValueError("pubSocket is null")
-        
+
         if not topic or not topic.strip(): raise ValueError("group is not valid")
 
-        packed= self._wrap(payload=payload, priority=priority)
+        packed = envelope.pack()
         self.pubSocket.send_multipart([topic.encode("utf-8"), packed])
 
     def flush(self, timeout_seconds: float) -> None:
