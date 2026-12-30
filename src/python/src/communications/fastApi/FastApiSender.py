@@ -7,6 +7,7 @@ import httpx
 from communications.Strategies import (
     Capability,
     EndpointConfig,
+    MessageEnvelope,
     SenderStrategy,
 )
 
@@ -98,11 +99,11 @@ class FastApiSender(SenderStrategy):
                 client.close()
                 raise
 
-    def _post(self, receiver_direction: str, payload: bytes, priority: int) -> None:
+    def _post(self, receiver_direction: str, envelope: MessageEnvelope) -> None:
         if self._client is None:
             raise RuntimeError("FastApiSender no está iniciado. Llama a start() primero.")
 
-        msg = self._wrap(payload=payload, priority=priority)
+        msg = envelope.pack()
         while True:
             client = self._client
             if client is None:
@@ -123,18 +124,18 @@ class FastApiSender(SenderStrategy):
                     self._client = None
                 self._client = self._connect()
 
-    def send_unicast(self, payload: bytes, priority: int = 0) -> None:
+    def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
         receiver_direction = self.config.extra_params.get("unicastName", "receiver-1")
-        self._post(receiver_direction, payload, priority)
+        self._post(receiver_direction, envelope)
 
-    def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
-        self._post(f"multicast.{group}", payload, priority)
+    def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
+        self._post(f"multicast.{group}", envelope)
 
-    def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
-        self._post(self.BROADCAST_DIRECTION, payload, priority)
+    def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
+        self._post(self.BROADCAST_DIRECTION, envelope)
 
-    def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-        self._post(f"{self.TOPIC_PREFIX}{topic}", payload, priority)
+    def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
+        self._post(f"{self.TOPIC_PREFIX}{topic}", envelope)
 
     def flush(self, timeout: float = 5.0) -> None:
         """Asegura que todos los mensajes en buffers internos o streams han salido."""

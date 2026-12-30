@@ -14,9 +14,9 @@ from cyclonedds.util import duration
 from communications.Strategies import (
     Capability,
     EndpointConfig,
+    MessageEnvelope,
     Reliability,
     SenderStrategy,
-    TransmissionMode,
 )
 from communications.cyclonedds.es.unileon.tfg.communications.dds import VarPackage
 
@@ -196,25 +196,24 @@ class CycloneDDSPublisher (SenderStrategy):
 
             return Qos(*properties)
 
-        def sendMsg(self, dest:str, payload:bytes, priority:int)->None:
-            wrapped= self._wrap(payload=payload, priority=priority)
-            msg=VarPackage(wrapped)
+        def sendMsg(self, dest: str, envelope: MessageEnvelope) -> None:
+            wrapped = envelope.pack()
+            msg = VarPackage(wrapped)
             self._get_data_writer(dest).write(msg)
 
-        def send_unicast(self, payload: bytes, priority: int = 0) -> None:
+        def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
             extra = self.config.extra_params if self.config is not None else None
             receiver = extra.get("unicastName", "receiver-1") if extra else "receiver-1"
-            self.sendMsg(receiver, payload=payload, priority=priority)
-            
-    
-        def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
-            self.sendMsg(f"multicast.{group}", payload=payload, priority=priority)
+            self.sendMsg(receiver, envelope)
 
-        def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
-            self.sendMsg("broadcast", payload=payload, priority=priority)
-    
-        def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-            self.sendMsg(topic, payload=payload, priority=priority)
+        def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
+            self.sendMsg(f"multicast.{group}", envelope)
+
+        def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
+            self.sendMsg("broadcast", envelope)
+
+        def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
+            self.sendMsg(topic, envelope)
     
         def flush(self, timeout: float = 5.0) -> None:
             if self.domainParticipant is None or not self.partitionWriters:

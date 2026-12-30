@@ -23,6 +23,7 @@ import javax.net.ssl.X509TrustManager;
 
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
 import okhttp3.ConnectionSpec;
 import okhttp3.HttpUrl;
@@ -189,13 +190,13 @@ public class FastApiSender extends SenderStrategy {
         }
     }
 
-    private void post(String receiverDirection, byte[] payload, int priority)
+    private void post(String receiverDirection, MessageEnvelope envelope)
             throws IOException, InterruptedException {
         if (client == null) {
             throw new IllegalStateException("FastApiSender no está iniciado");
         }
 
-        byte[] message = wrap(payload, priority);
+        byte[] message = envelope.pack();
         HttpUrl destination = new HttpUrl.Builder()
                 .scheme(config.isUseEncryption() ? "https" : "http")
                 .host(config.getHost())
@@ -238,24 +239,24 @@ public class FastApiSender extends SenderStrategy {
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) throws Exception {
-        String unicastName=this.config.getExtraParams().getOrDefault("unicastName", "receiver-1").toString();
-        this.post(unicastName, payload, priority);
+    protected void doSendUnicast(MessageEnvelope envelope) throws Exception {
+        String unicastName = this.config.getExtraParams().getOrDefault("unicastName", "receiver-1").toString();
+        this.post(unicastName, envelope);
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        this.post(String.format("multicast.%s", group), payload, priority);
+    protected void doSendMulticast(MessageEnvelope envelope, String group) throws Exception {
+        this.post(String.format("multicast.%s", group), envelope);
     }
 
     @Override
-    public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        this.post(BROADCAST_DIRECTION, payload, priority);
+    protected void doSendBroadcast(MessageEnvelope envelope) throws Exception {
+        this.post(BROADCAST_DIRECTION, envelope);
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        this.post(TOPIC_PREFIX + topic, payload, priority);
+    protected void doSendTopic(MessageEnvelope envelope, String topic) throws Exception {
+        this.post(TOPIC_PREFIX + topic, envelope);
     }
 
     @Override

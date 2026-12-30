@@ -1,6 +1,5 @@
 from datetime import timedelta
 import queue
-import struct
 import threading
 import time
 from typing import Dict, Optional, Set, Tuple
@@ -23,6 +22,7 @@ from rabbitmq_amqp_python_client import (
 from communications.Strategies import (
     Capability,
     EndpointConfig,
+    MessageEnvelope,
     Reliability,
     SenderStrategy,
 )
@@ -150,34 +150,32 @@ class RabbitMQPublisher(SenderStrategy):
 
         self.logger.info("RabbitMQ publisher started")
 
-    def send_unicast(self, payload: bytes, priority: int = 0) -> None:
+    def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
         routing_key = str(self.config.extra_params.get("unicastName", "receiver-1"))
-        self._send_with_routing_key(payload, routing_key, priority)
+        self._send_with_routing_key(envelope, routing_key)
 
-    def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
-        self._send_with_routing_key(payload, f"multicast.{group}", priority)
+    def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
+        self._send_with_routing_key(envelope, f"multicast.{group}")
 
-    def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
-        self._send_with_routing_key(payload, "broadcast", priority)
+    def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
+        self._send_with_routing_key(envelope, "broadcast")
 
-    def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-        self._send_with_routing_key(payload, f"topic.{topic}", priority)
+    def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
+        self._send_with_routing_key(envelope, f"topic.{topic}")
 
-    def _send_with_routing_key(
-        self, payload: bytes, routing_key: str, priority: int
-    ) -> None:
+    def _send_with_routing_key(self, envelope: MessageEnvelope, routing_key: str) -> None:
         if self.publisher is None:
             raise RuntimeError("El publisher no está inicializado, llama a start()")
 
-        packet = self._wrap(payload=payload, priority=priority)
-        seq = struct.unpack("!Q", packet[:8])[0]
+        packet = envelope.pack()
+        seq = envelope.seq_id
         address = AddressHelper.exchange_address(self.EXCHANGE_NAME, routing_key)
 
         msg_kwargs = {
             "body": packet,
             "address": address,
             "durable": self.config.persistent,
-            "priority": priority,
+            "priority": envelope.priority,
             "id": seq,
         }
         if self.config.default_ttl_ms is not None:

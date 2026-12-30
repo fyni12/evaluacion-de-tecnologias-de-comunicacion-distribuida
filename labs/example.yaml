@@ -1,0 +1,98 @@
+# One file per lab. The technology is chosen at launch, not here:
+#   orchestrator labs/example.yaml --tech grpc
+# The orchestrator turns these values into container environment variables
+# (names shown on the right).
+
+name: example
+description: Basic pub/sub test with random payloads
+
+nodes:                        # containers started in Docker Swarm
+  - name: sender              # NODE_NAME
+    role: sender              # ROLE: sender | receiver | broker
+    language: java            # LANGUAGE: java | python
+    host: node-a              # swarm machine
+  - name: receiver
+    role: receiver
+    language: python
+    host: node-b
+    replicas: 1
+  - name: broker              # not started for brokerless technologies (cyclonedds)
+    role: broker
+    image:                    # prebuilt images; if the technology is listed, language is ignored
+      rabbitmq: tfg/rabbitmq:latest   # built from src/docker/rabbitMQ
+      redpanda: tfg/redpanda:latest   # built from src/docker/redpanda
+    language: python          # for the rest. grpc, zeromq: java | python; fastapi: python only
+    host: node-c
+    replicas: 1
+
+topology:
+  pattern: pubsub             # TOPOLOGY: unicast | multicast | broadcast | pubsub
+  target: bench               # TARGET: receiver, group or topic name (not used by broadcast)
+
+message:
+  # Java reuses one payload: random bytes, UTF-8 text or the complete file contents.
+  type: random                # MSG_TYPE: random | msg | file
+  size: 200B                  # MSG_SIZE: only for random (B, KB, MB)
+  # text: "hello"             # MSG_TEXT: only for msg
+  # path: /data/sample.bin    # MSG_PATH: only for file (path inside the container)
+
+send:                         # set count OR duration
+  count: 10000                # MSG_COUNT: messages per sender
+  # duration: 60s             # DURATION
+  rate: 1000                  # RATE: messages per second per sender, 0 = maximum
+
+qos:                          # ignored by technologies that do not support it
+  reliability: AT_LEAST_ONE   # RELIABILITY: NONE | AT_MOST_ONE | AT_LEAST_ONE | YES
+  persistent: false           # PERSISTENT
+  priority: 0                 # PRIORITY
+  ttl_ms: null                # TTL_MS: null = never expires
+
+security:
+  enabled: false              # SECURITY: true = the technology's encryption and authentication
+  # The fields below are only applied when enabled is true. Paths are inside the
+  # container; the orchestrator mounts each node's own files there (Swarm secrets).
+  cert_path: /run/secrets/client.crt   # CERT_PATH
+  key_path: /run/secrets/client.key    # KEY_PATH
+  ca_path: /run/secrets/ca.crt         # CA_PATH
+  auth_token: null                     # AUTH_TOKEN: gRPC and FastAPI only, e.g. ${env:TFG_AUTH_TOKEN}
+
+metrics:                     # METRICS
+  - latency                   # mean, p50, p95, p99 (needs synchronized clocks across machines)
+  - throughput
+  - loss                      # also duplicates and out-of-order
+  - jitter
+  - cpu
+  - memory
+  - network_bytes
+  - connection_time
+pooling_rate: 1               # POOLING_RATE: polling rate measured in seconds
+influxdb:
+  port: 8086                  # INFLUXDB_PORT
+  address: localhost          # INFLUXDB_HOST
+  database_name: metrics      # INFLUXDB_DATABASE
+  token: null                 # INFLUXDB_TOKEN: e.g. ${env:TFG_INFLUXDB_TOKEN}
+
+# Optional. Only the block matching the launched technology is applied.
+# extraParams is passed as is to EndpointConfig (EXTRA_PARAMS, as JSON).
+# securityParams is merged into extraParams only when security is enabled.
+# ZeroMQ does not use the certificate paths above, only its CURVE keys.
+specific:
+  cyclonedds:
+    extraParams:
+      historyKind: KEEP_LAST
+      historyDepth: 10
+    securityParams:
+      governancePath: /run/secrets/governance.p7s
+      permissionsPath: /run/secrets/permissions.p7s
+      permissionsCaPath: /run/secrets/permissions-ca.crt
+  rabbitmq:
+    securityParams:
+      rabbitMQSaslMechanism: EXTERNAL   # authenticate with the client certificate
+  zeromq:
+    securityParams:                     # clients (sender and receiver)
+      curveServerPublicKey: ${file:/run/secrets/curve-server.pub}
+      curveClientPublicKey: ${file:/run/secrets/curve-client.pub}
+      curveClientSecretKey: ${file:/run/secrets/curve-client.key}
+    brokerSecurityParams:               # broker only
+      curveServerSecretKey: ${file:/run/secrets/curve-server.key}
+      curveClientKeysDir: /run/secrets/curve-clients

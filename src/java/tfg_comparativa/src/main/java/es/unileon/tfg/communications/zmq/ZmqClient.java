@@ -92,14 +92,20 @@ public class ZmqClient extends SenderStrategy {
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) throws Exception {
+    protected void doSendUnicast(MessageEnvelope envelope) throws Exception {
         String defaultTarget = (String) this.config.getExtraParams().getOrDefault("targetId", "receiver-1");
-        sendUnicast(payload, defaultTarget, priority);
+        sendUnicastEnvelope(envelope, defaultTarget);
     }
 
     public void sendUnicast(byte[] payload, String targetId, int priority) throws Exception {
-        byte[] packed = wrap(payload, priority);
-        long currentSeq = MessageEnvelope.unpack(packed).seqId();
+        MessageEnvelope envelope = createEnvelope(payload, priority);
+        sendUnicastEnvelope(envelope, targetId);
+        recordSent(envelope);
+    }
+
+    private void sendUnicastEnvelope(MessageEnvelope envelope, String targetId) throws Exception {
+        byte[] packed = envelope.pack();
+        long currentSeq = envelope.seqId();
         int retriesLeft = RETRIES;
 
         this.reqSocket.sendMore(targetId.getBytes(StandardCharsets.UTF_8));
@@ -168,38 +174,38 @@ public class ZmqClient extends SenderStrategy {
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
+    protected void doSendMulticast(MessageEnvelope envelope, String group) throws Exception {
         if (this.multiSocket == null) {
             throw new IllegalStateException("ZmqClient is not started");
         }
         if (group == null || group.isBlank()) {
             throw new IllegalArgumentException("Multicast group cannot be null or blank");
         }
-        byte[] packed = wrap(payload, priority);
+        byte[] packed = envelope.pack();
         this.multiSocket.sendMore(group.getBytes(StandardCharsets.UTF_8));
         this.multiSocket.send(packed);
     }
 
     @Override
-    public void sendBroadcast(byte[] payload, int priority) throws Exception {
+    protected void doSendBroadcast(MessageEnvelope envelope) throws Exception {
 
         if (this.broadcastSocket == null) {
             throw new IllegalStateException("ZmqClient is not started");
         }
-        byte[] packed = wrap(payload, priority);
+        byte[] packed = envelope.pack();
         this.broadcastSocket.send(packed);
 
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
+    protected void doSendTopic(MessageEnvelope envelope, String topic) throws Exception {
         if (this.pubSocket == null) {
             throw new IllegalStateException("ZmqClient is not started");
         }
         if (topic == null || topic.isBlank()) {
             throw new IllegalArgumentException("pubsub topic cannot be null or blank");
         }
-        byte[] packed = wrap(payload, priority);
+        byte[] packed = envelope.pack();
         this.pubSocket.sendMore(topic.getBytes(StandardCharsets.UTF_8));
         this.pubSocket.send(packed);
     }

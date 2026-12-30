@@ -1,262 +1,241 @@
 package es.unileon.tfg;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.BitSet;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import es.unileon.tfg.communications.cyclonedds.CycloneDDSPublisher;
-import es.unileon.tfg.communications.cyclonedds.CycloneDDSSubscriber;
-import es.unileon.tfg.communications.fastapi.FastApiReceiver;
-import es.unileon.tfg.communications.fastapi.FastApiSender;
-import es.unileon.tfg.communications.grpc.GRPCClient;
-import es.unileon.tfg.communications.grpc.GRPCReceiver;
-import es.unileon.tfg.communications.grpc.GRPCServer;
-import es.unileon.tfg.communications.redpanda.KafkaConsumerImpl;
-import es.unileon.tfg.communications.redpanda.KafkaProducerImpl;
 import es.unileon.tfg.communications.strategies.ReceiverStrategy;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
 import es.unileon.tfg.communications.strategies.enums.Topology;
-
+import es.unileon.tfg.dataCollector.DataCollector;
+import es.unileon.tfg.dataCollector.observables.CpuObservable;
+import es.unileon.tfg.dataCollector.observables.MessageObservable;
+import es.unileon.tfg.dataCollector.observables.NetworkObservable;
+import es.unileon.tfg.dataCollector.observables.RamObservable;
+import es.unileon.tfg.dataCollector.observables.StartTimeObservable;
+import es.unileon.tfg.helpers.Broker;
+import es.unileon.tfg.helpers.EndpointConfigBuilder;
+import es.unileon.tfg.helpers.StrategyFactory;
 
 public class App {
     private static final Logger logger = LogManager.getLogger(App.class.getName());
-    private static final int FASTAPI_MESSAGE_COUNT = 10_000;
-    private static final int GRPC_MESSAGE_COUNT = 100_000;
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) {
-            logger.error("Uso: <client|server> [unary|stream] | fastapi <client|server> | grpc <broker|receiver|client>");
-            System.exit(1);
+        // Set by the orchestrator from the lab file (see labs/example.yaml)
+        String technology = env("TECHNOLOGY", null);
+        String nodeName = env("NODE_NAME", null);
+        String role = env("ROLE", "");                   // sender | receiver | broker
+        String host = env("HOST", "localhost");
+        int port = Integer.parseInt(env("PORT", "0"));
+
+        Topology topology = Topology.valueOf(env("TOPOLOGY", "pubsub").toUpperCase(Locale.ROOT));
+        String target = env("TARGET", "bench");
+
+        String messageType = env("MSG_TYPE", "random");  // random | msg | file
+        long messageSizeBytes = parseSize(env("MSG_SIZE", "200B"));
+        String messageText = env("MSG_TEXT", null);
+        String messagePath = env("MSG_PATH", null);
+
+        // DURATION replaces MSG_COUNT when set
+        Duration duration = parseDuration(env("DURATION", null));
+        long messageCount = Long.parseLong(env("MSG_COUNT", duration == null ? "10000" : "0"));
+        int rate = Integer.parseInt(env("RATE", "0"));   // 0 = maximum
+
+        Reliability reliability = Reliability.valueOf(env("RELIABILITY", "AT_LEAST_ONE").toUpperCase(Locale.ROOT));
+        boolean persistent = Boolean.parseBoolean(env("PERSISTENT", "false"));
+        int priority = Integer.parseInt(env("PRIORITY", "0"));
+        String ttl = env("TTL_MS", null);
+        Integer ttlMs = ttl == null ? null : Integer.valueOf(ttl);
+
+        boolean security = Boolean.parseBoolean(env("SECURITY", "false"));
+        String certPath = env("CERT_PATH", null);
+        String keyPath = env("KEY_PATH", null);
+        String caPath = env("CA_PATH", null);
+        String authToken = env("AUTH_TOKEN", null);
+        String extraParamsJson = env("EXTRA_PARAMS", "{}");
+
+        int poolingRate = Integer.parseInt(env("POOLING_RATE", "1"));
+        long pollingIntervalMs = TimeUnit.SECONDS.toMillis(Math.max(1, poolingRate));
+
+        String influxHost = env("INFLUXDB_HOST", "localhost");
+        int influxPort = Integer.parseInt(env("INFLUXDB_PORT", "8086"));
+        String influxDatabase = env("INFLUXDB_DATABASE", "metrics");
+        String influxToken = env("INFLUXDB_TOKEN", null);
+
+        String equipment = nodeName != null ? nodeName : (technology != null ? technology + "-" + role : host);
+
+        EndpointConfigBuilder builder = new EndpointConfigBuilder()
+                .host(host)
+                .port(port)
+                .reliability(reliability)
+                .persistent(persistent)
+                .ttlMs(ttlMs)
+                .extraParamsJson(extraParamsJson);
+        if (security) {
+            builder.security(certPath, keyPath, caPath, authToken);
         }
-
-        if ("fastapi".equalsIgnoreCase(args[0])) {
-            runFastApi(args);
-            return;
+        if (topology == Topology.UNICAST) {
+            builder.unicastName(target);
         }
+        EndpointConfig config = builder.build();
 
-        if ("grpc".equalsIgnoreCase(args[0])) {
-            runGrpc(args);
-            return;
-        }
+        try (DataCollector collector = createCollector(influxHost, influxPort, influxToken, influxDatabase);
+                CpuObservable cpuObservable = new CpuObservable(equipment, CpuObservable.DEFAULT_MEASUREMENT, pollingIntervalMs);
+                RamObservable ramObservable = new RamObservable(equipment, RamObservable.DEFAULT_MEASUREMENT, pollingIntervalMs);
+                NetworkObservable networkObservable = new NetworkObservable(
+                        equipment, NetworkObservable.DEFAULT_MEASUREMENT, pollingIntervalMs, null, Map.of())) {
+            MessageObservable messageObservable = new MessageObservable(equipment);
+            StartTimeObservable startTimeObservable = new StartTimeObservable(equipment);
 
-        String role = args[0].toLowerCase();
-        Topology topology = (args.length > 1)
-                ? Topology.valueOf(args[1].trim().toUpperCase())
-                : Topology.UNICAST;
-        String topicOrGroup = (args.length > 2) ? args[2] : "default-group";
-        int count = (args.length > 3) ? Integer.parseInt(args[3]) : 1;
-        String historyMode = (args.length > 4) ? args[4].trim().toLowerCase() : "keep_last";
-        int historyDepth = (args.length > 5) ? Integer.parseInt(args[5]) : 10;
+            cpuObservable.addObserver(collector);
+            ramObservable.addObserver(collector);
+            networkObservable.addObserver(collector);
+            messageObservable.addObserver(collector);
+            startTimeObservable.addObserver(collector);
 
-        EndpointConfig config = new EndpointConfig(null, 0);
-        config.setReliability(Reliability.YES);
-        config.setPersistent(true);
-        config.getExtraParams().put("unicastName", "receiver-1");
-        config.getExtraParams().put("historyKind", "keep_all".equals(historyMode) ? "KEEP_ALL" : "KEEP_LAST");
-        config.getExtraParams().put("historyDepth", historyDepth);
+            cpuObservable.start();
+            ramObservable.start();
+            networkObservable.start();
+            startTimeObservable.recordStart();
 
-        if ("pub".equals(role) || "client".equals(role)) {
-            logger.info("Lanzando publisher CycloneDDS (topología: {}, destino: {}, count: {}, history: {})",
-                    topology, topicOrGroup, count, historyMode);
-
-            // try-with-resources garantiza la llamada automática a close() (que hace flush()) al terminar
-            try (SenderStrategy sender = new CycloneDDSPublisher(config)) {
-                double sessionSetupMs = sender.start();
-                logger.info("Sesión CycloneDDS establecida en {} ms", String.format("%.3f", sessionSetupMs));
-
-                long sendStartNs = System.nanoTime();
-                for (int i = 1; i <= count; i++) {
-                    byte[] payload = ("Hola mundo #" + i).getBytes(StandardCharsets.UTF_8);
-
-                    switch (topology) {
-                        case UNICAST -> sender.sendUnicast(payload);
-                        case MULTICAST -> sender.sendMulticast(payload, topicOrGroup);
-                        case BROADCAST -> sender.sendBroadcast(payload);
-                        case PUBSUB -> sender.sendTopic(payload, topicOrGroup);
+            switch (role.toLowerCase(Locale.ROOT)) {
+                case "sender":
+                    byte[] payload = createPayload(messageType, messageSizeBytes, messageText, messagePath);
+                    try (SenderStrategy sender = StrategyFactory.createSender(technology, config)) {
+                        sender.setMessageObservable(messageObservable);
+                        sendMessages(sender, payload, topology, target, priority, messageCount, duration, rate,
+                                startTimeObservable);
                     }
-                }
-
-                sender.flush(10.0);
-                double sendElapsedMs = (System.nanoTime() - sendStartNs) / 1_000_000.0;
-                logger.info("{} mensajes enviados y confirmados en {} ms",
-                        count, String.format("%.3f", sendElapsedMs));
-            }
-
-        } else if ("sub".equals(role) || "server".equals(role)) {
-            logger.info("Lanzando subscriber CycloneDDS (topología: {}, destino: {}, + broadcast)",
-                    topology, topicOrGroup);
-
-            ReceiverStrategy receiver = new CycloneDDSSubscriber(config, envelope -> {
-                Instant now = Instant.now();
-                long nowNs = now.getEpochSecond() * 1_000_000_000L + now.getNano();
-                double latencyMs = (nowNs - envelope.timestampNs()) / 1_000_000.0;
-
-                String contenido = new String(envelope.payload(), StandardCharsets.UTF_8);
-                logger.info("Recibido [seq={}] | Latencia E2E={} ms | Payload='{}'",
-                        envelope.seqId(),
-                        String.format("%.3f", latencyMs),
-                        contenido);
-            });
-
-            // Cierre ordenado cuando Docker Swarm o Ctrl+C detengan el proceso
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try {
-                    logger.info("Deteniendo subscriber CycloneDDS...");
-                    receiver.close();
-                } catch (Exception e) {
-                    logger.error("Error cerrando el subscriber", e);
-                    logger.error("Error cerrando el subscriber", e);
-                }
-            }));
-
-            receiver.start(topology, topicOrGroup);
-            Thread.currentThread().join();
-
-        } else {
-            logger.error("Rol desconocido '{}'. Usa 'pub' (o 'client') o 'sub' (o 'server').", role);
-            System.exit(1);
-        }
-    }
-
-    private static void runFastApi(String[] args) throws Exception {
-        if (args.length != 2 || (!"client".equalsIgnoreCase(args[1])
-                && !"server".equalsIgnoreCase(args[1]))) {
-            throw new IllegalArgumentException("Uso: fastapi <client|server>");
-        }
-
-        EndpointConfig config = new EndpointConfig("localhost", 8000);
-        config.getExtraParams().put("unicastName", "receiver-1");
-
-        if ("client".equalsIgnoreCase(args[1])) {
-            try (FastApiSender sender = new FastApiSender(config)) {
-                double sessionSetupMs = sender.start();
-                logger.info("Sender FastAPI conectado en {} ms", String.format("%.3f", sessionSetupMs));
-                for (int i = 1; i <= FASTAPI_MESSAGE_COUNT; i++) {
-                    sender.sendUnicast(("Mensaje " + i).getBytes(StandardCharsets.UTF_8));
-                    if (i % 1000 == 0) {
-                        logger.info("Mensajes enviados: {}/{}", i, FASTAPI_MESSAGE_COUNT);
+                    break;
+                case "receiver":
+                    try (ReceiverStrategy receiver = StrategyFactory.createReceiver(technology, config,
+                            envelope -> logger.debug("Received seq={}", envelope.seqId()))) {
+                        receiver.setMessageObservable(messageObservable);
+                        String topicOrGroup = topology == Topology.BROADCAST ? null : target;
+                        receiver.start(topology, topicOrGroup);
+                        logger.info("Receiver started (topology={}, target={})", topology, topicOrGroup);
+                        new CountDownLatch(1).await();
                     }
-                }
-                logger.info("Enviados {} mensajes al servidor FastAPI", FASTAPI_MESSAGE_COUNT);
-            }
-        } else {
-            CountDownLatch completed = new CountDownLatch(1);
-            BitSet received = new BitSet(FASTAPI_MESSAGE_COUNT);
-            try (FastApiReceiver receiver = new FastApiReceiver(config, envelope -> {
-                long seq = envelope.seqId();
-                if (seq < 1 || seq > FASTAPI_MESSAGE_COUNT) {
-                    logger.warn("Secuencia fuera de rango: {}", seq);
-                    return;
-                }
-                int index = (int) seq - 1;
-                if (received.get(index)) {
-                    logger.warn("Mensaje duplicado: seq={}", seq);
-                    return;
-                }
-                received.set(index);
-                int count = received.cardinality();
-                if (count % 1000 == 0) {
-                    logger.info("Mensajes recibidos: {}/{}", count, FASTAPI_MESSAGE_COUNT);
-                }
-                if (count == FASTAPI_MESSAGE_COUNT) {
-                    completed.countDown();
-                }
-            })) {
-                receiver.start(Topology.UNICAST);
-                logger.info("Receiver iniciado; esperando la conexión WebSocket y los mensajes");
-                completed.await();
-                logger.info("Recibidos {} mensajes distintos", FASTAPI_MESSAGE_COUNT);
+                    break;
+                case "broker":
+                    try (Broker broker = StrategyFactory.createBroker(technology, config)) {
+                        broker.start();
+                        logger.info("Broker started ({}:{})", host, port);
+                        new CountDownLatch(1).await();
+                    }
+                    break;
+                default:
+                    throw new IllegalArgumentException("ROLE must be sender, receiver or broker: " + role);
             }
         }
     }
 
-    private static void runGrpc(String[] args) throws Exception {
-        if (args.length < 2) {
-            throw new IllegalArgumentException("Uso: grpc <broker|receiver|client> [count]");
+    private static DataCollector createCollector(String host, int port, String token, String database) {
+        if (token != null) {
+            return new DataCollector(String.format("http://%s:%d", host, port), token.toCharArray(), database);
         }
+        return new DataCollector(host, port, database);
+    }
 
-        String role = args[1].toLowerCase();
-        int messageCount = (args.length >= 3) ? Integer.parseInt(args[2]) : GRPC_MESSAGE_COUNT;
-
-        EndpointConfig config = new EndpointConfig("localhost", 50051);
-        config.getExtraParams().put("unicastName", "receiver-1");
-
-        switch (role) {
-            case "broker", "server" -> {
-                GRPCServer broker = new GRPCServer(config);
-                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                    try {
-                        logger.info("Deteniendo broker gRPC...");
-                        broker.close();
-                    } catch (Exception e) {
-                        logger.error("Error cerrando broker gRPC", e);
-                    }
-                }));
-                broker.start();
-                logger.info("Broker gRPC escuchando en localhost:50051");
-                Thread.currentThread().join();
-            }
-            case "receiver", "sub" -> {
-                CountDownLatch completed = new CountDownLatch(1);
-                BitSet received = new BitSet(messageCount);
-                long[] firstReceiveNs = { 0L };
-
-                try (GRPCReceiver receiver = new GRPCReceiver(config, envelope -> {
-                    long seq = envelope.seqId();
-                    if (seq < 1 || seq > messageCount) {
-                        logger.warn("Secuencia fuera de rango: {}", seq);
-                        return;
-                    }
-                    int index = (int) seq - 1;
-                    if (received.get(index)) {
-                        logger.warn("Mensaje duplicado: seq={}", seq);
-                        return;
-                    }
-                    if (firstReceiveNs[0] == 0L) {
-                        firstReceiveNs[0] = System.nanoTime();
-                    }
-                    received.set(index);
-                    int count = received.cardinality();
-                    if (count % 10_000 == 0) {
-                        logger.info("Mensajes gRPC recibidos: {}/{}", count, messageCount);
-                    }
-                    if (count == messageCount) {
-                        completed.countDown();
-                    }
-                })) {
-                    receiver.start(Topology.UNICAST);
-                    logger.info("GRPCReceiver iniciado; esperando {} mensajes...", messageCount);
-                    completed.await();
-                    double elapsedMs = (System.nanoTime() - firstReceiveNs[0]) / 1_000_000.0;
-                    logger.info("Recibidos {} mensajes distintos en {} ms",
-                            messageCount, String.format("%.3f", elapsedMs));
+    static byte[] createPayload(String type, long sizeBytes, String text, String path) throws Exception {
+        return switch (type.toLowerCase(Locale.ROOT)) {
+            case "random" -> {
+                if (sizeBytes < 0 || sizeBytes > Integer.MAX_VALUE) {
+                    throw new IllegalArgumentException("MSG_SIZE must fit in a byte array");
                 }
+                byte[] payload = new byte[(int) sizeBytes];
+                new Random().nextBytes(payload);
+                yield payload;
             }
-            case "client", "pub" -> {
-                try (GRPCClient sender = new GRPCClient(config)) {
-                    double sessionSetupMs = sender.start();
-                    logger.info("Sender gRPC conectado en {} ms", String.format("%.3f", sessionSetupMs));
-
-                    long sendStartNs = System.nanoTime();
-                    for (int i = 1; i <= messageCount; i++) {
-                        sender.sendUnicast(("Mensaje " + i).getBytes(StandardCharsets.UTF_8));
-                        if (i % 10_000 == 0) {
-                            logger.info("Mensajes gRPC enviados: {}/{}", i, messageCount);
-                        }
-                    }
-                    double elapsedMs = (System.nanoTime() - sendStartNs) / 1_000_000.0;
-                    logger.info("Enviados {} mensajes al broker gRPC en {} ms",
-                            messageCount, String.format("%.3f", elapsedMs));
+            case "msg" -> {
+                if (text == null) {
+                    throw new IllegalArgumentException("MSG_TEXT is required for MSG_TYPE=msg");
                 }
+                yield text.getBytes(StandardCharsets.UTF_8);
             }
-            default -> throw new IllegalArgumentException(
-                    "Rol gRPC desconocido '" + role + "'. Usa: broker, receiver o client");
+            case "file" -> {
+                if (path == null) {
+                    throw new IllegalArgumentException("MSG_PATH is required for MSG_TYPE=file");
+                }
+                yield Files.readAllBytes(Path.of(path));
+            }
+            default -> throw new IllegalArgumentException("MSG_TYPE must be random, msg or file: " + type);
+        };
+    }
+
+    static void sendMessages(SenderStrategy sender, byte[] payload, Topology topology, String target,
+            int priority, long messageCount, Duration duration, int rate,
+            StartTimeObservable startTimeObservable) throws Exception {
+        if (rate < 0 || (duration == null && messageCount < 0)
+                || (duration != null && (duration.isNegative() || duration.isZero()))) {
+            throw new IllegalArgumentException("RATE and MSG_COUNT must be non-negative; DURATION must be positive");
         }
+        long durationNs = duration == null ? 0 : duration.toNanos();
+        long intervalNs = rate == 0 ? 0 : TimeUnit.SECONDS.toNanos(1) / rate;
+
+        double startTimeMs = sender.start();
+        if (startTimeObservable != null) {
+            startTimeObservable.recordStartTimeMs(startTimeMs);
+        }
+        logger.debug("Sender started in {} ms", startTimeMs);
+
+        long startedAt = System.nanoTime();
+        long sent = 0;
+        while (duration == null ? sent < messageCount : System.nanoTime() - startedAt < durationNs) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Sender interrupted");
+            }
+            long sendStartedAt = System.nanoTime();
+            switch (topology) {
+                case UNICAST -> sender.sendUnicast(payload, priority);
+                case MULTICAST -> sender.sendMulticast(payload, target, priority);
+                case BROADCAST -> sender.sendBroadcast(payload, priority);
+                case PUBSUB -> sender.sendTopic(payload, target, priority);
+            }
+            sent++;
+            long waitNs = intervalNs - (System.nanoTime() - sendStartedAt);
+            if (duration != null) {
+                waitNs = Math.min(waitNs, durationNs - (System.nanoTime() - startedAt));
+            } else if (sent == messageCount) {
+                break;
+            }
+            if (waitNs > 0) {
+                TimeUnit.NANOSECONDS.sleep(waitNs);
+            }
+        }
+        sender.flush(10.0);
+    }
+
+    private static String env(String name, String defaultValue) {
+        String value = System.getenv(name);
+        return value == null || value.isBlank() ? defaultValue : value.trim();
+    }
+
+    /** Parses sizes such as "200B", "32KB" or "1MB" (1 KB = 1024 bytes). */
+    static long parseSize(String size) {
+        String value = size.trim().toUpperCase(Locale.ROOT);
+        long unit = 1;
+        if (value.endsWith("KB")) {
+            unit = 1024;
+        } else if (value.endsWith("MB")) {
+            unit = 1024 * 1024;
+        }
+        return Long.parseLong(value.replaceFirst("[KM]?B$", "").trim()) * unit;
+    }
+
+    /** Parses durations such as "60s", "5m" or "1h"; null means not set. */
+    static Duration parseDuration(String duration) {
+        return duration == null ? null : Duration.parse("PT" + duration);
     }
 }

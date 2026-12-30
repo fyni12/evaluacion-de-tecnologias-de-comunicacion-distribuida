@@ -1,11 +1,14 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Callable, Optional, Dict, Any, Set, final
+from typing import TYPE_CHECKING, Callable, Optional, Dict, Any, Set, final
 import logging
 import time
 import struct
 import threading
+
+if TYPE_CHECKING:
+    from dataCollector.observables.message_observable import MessageObservable
 
 
 
@@ -14,11 +17,6 @@ class Topology(Enum):
     MULTICAST = "multicast"   # 1 -> Grupo
     BROADCAST = "broadcast"   # 1 -> N[cite: 6]
     PUBSUB = "pubsub"         # Publisher -> Topic -> Subscriber[cite: 6]
-
-
-class TransmissionMode(Enum):
-    UNARY = "unary"           # Petición-respuesta / Confirmación síncrona por mensaje
-    STREAM = "stream"         # Flujo continuo / Asíncrono de alto throughput
 
 
 class Capability(Enum):
@@ -44,7 +42,6 @@ class EndpointConfig:
     """Se carga directamente desde tus archivos de experimento (.yaml)[cite: 9]"""
     host: str
     port: int
-    mode: TransmissionMode = TransmissionMode.STREAM
     
     # Escenario 7: Seguridad a nivel de transporte/sesión
     use_encryption: bool = False
@@ -95,13 +92,25 @@ class MessageEnvelope:
 class SenderStrategy(ABC):
     """Interfaz común para todos los Senders (gRPC, Redpanda, ZMQ, RabbitMQ, FastDDS, FastAPI)"""
 
-    def __init__(self, config: EndpointConfig):
+    def __init__(
+        self,
+        config: EndpointConfig,
+        message_observable: Optional["MessageObservable"] = None,
+    ):
         self.config = config
         self.logger = logging.getLogger(
             f"{type(self).__module__}.{type(self).__qualname__}"
         )
         self._seq_counter = 0
         self._seq_lock = threading.Lock()
+        self._message_observable: Optional["MessageObservable"] = message_observable
+
+    @property
+    def message_observable(self) -> Optional["MessageObservable"]:
+        return self._message_observable
+
+    def set_message_observable(self, message_observable: Optional["MessageObservable"]) -> None:
+        self._message_observable = message_observable
 
     def __enter__(self) -> "SenderStrategy":
         return self
@@ -130,33 +139,65 @@ class SenderStrategy(ABC):
         """Implementación específica de arranque en cada subclase."""
         pass
 
-    def _wrap(self, payload: bytes, priority: int = 0) -> bytes:
-        """Empaqueta el payload con timestamp y número de secuencia justo antes de enviar."""
+    def _create_envelope(self, payload: bytes, priority: int = 0) -> MessageEnvelope:
+        """Builds a MessageEnvelope with sequence ID and timestamp immediately before sending."""
         with self._seq_lock:
             self._seq_counter += 1
             seq_id = self._seq_counter
-        env = MessageEnvelope(
+        return MessageEnvelope(
             seq_id=seq_id,
             timestamp_ns=time.time_ns(),
             priority=priority,
             payload=payload
         )
-        return env.pack()
 
-    @abstractmethod
+    def _wrap(self, payload: bytes, priority: int = 0) -> bytes:
+        """Empaqueta el payload con timestamp y número de secuencia justo antes de enviar."""
+        return self._create_envelope(payload, priority).pack()
+
+    def _record_sent(self, envelope: MessageEnvelope) -> None:
+        observable = self._message_observable
+        if observable is not None:
+            observable.record_sent(envelope)
+
+    @final
     def send_unicast(self, payload: bytes, priority: int = 0) -> None:
-        pass
+        envelope = self._create_envelope(payload, priority)
+        self._do_send_unicast(envelope)
+        self._record_sent(envelope)
 
     @abstractmethod
+    def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
+        pass
+
+    @final
     def send_multicast(self, payload: bytes, group: str, priority: int = 0) -> None:
-        pass
+        envelope = self._create_envelope(payload, priority)
+        self._do_send_multicast(envelope, group)
+        self._record_sent(envelope)
 
     @abstractmethod
+    def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
+        pass
+
+    @final
     def send_broadcast(self, payload: bytes, priority: int = 0) -> None:
-        pass
+        envelope = self._create_envelope(payload, priority)
+        self._do_send_broadcast(envelope)
+        self._record_sent(envelope)
 
     @abstractmethod
+    def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
+        pass
+
+    @final
     def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
+        envelope = self._create_envelope(payload, priority)
+        self._do_send_topic(envelope, topic)
+        self._record_sent(envelope)
+
+    @abstractmethod
+    def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
         pass
 
     @abstractmethod
@@ -174,10 +215,37 @@ class SenderStrategy(ABC):
 class ReceiverStrategy(ABC):
     """Interfaz simétrica para el nodo Receiver"""
 
-    def __init__(self, config: EndpointConfig, on_message: Callable[[MessageEnvelope], None]) -> None:
+    def __init__(
+        self,
+        config: EndpointConfig,
+        on_message: Callable[[MessageEnvelope], None],
+        message_observable: Optional["MessageObservable"] = None,
+    ) -> None:
         self.config = config
-        self.on_message = on_message
+        self._message_observable: Optional["MessageObservable"] = message_observable
+        self.on_message: Callable[[MessageEnvelope], None] = self._wrap_on_message(on_message)
         self._ready: bool = False
+
+    def _wrap_on_message(
+        self,
+        on_message: Callable[[MessageEnvelope], None],
+    ) -> Callable[[MessageEnvelope], None]:
+        def wrapped(envelope: MessageEnvelope) -> None:
+            received_ns = time.time_ns()
+            observable = self._message_observable
+            if observable is not None:
+                observable.record_received(envelope, received_ns)
+            if on_message is not None:
+                on_message(envelope)
+
+        return wrapped
+
+    @property
+    def message_observable(self) -> Optional["MessageObservable"]:
+        return self._message_observable
+
+    def set_message_observable(self, message_observable: Optional["MessageObservable"]) -> None:
+        self._message_observable = message_observable
 
     @final
     def start(self, topology: Topology, topic_or_group: Optional[str] = None) -> None:

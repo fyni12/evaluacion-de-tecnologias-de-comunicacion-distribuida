@@ -1,6 +1,5 @@
 package es.unileon.tfg.communications.rabbitmq;
 
-import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -12,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
 
@@ -148,38 +148,38 @@ public class RabbitMQPublisher extends SenderStrategy {
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) throws Exception {
-        sendWithRoutingKey(payload, this.config.getExtraParams().getOrDefault("unicastName", "receiver-1").toString(),
-                priority);
+    protected void doSendUnicast(MessageEnvelope envelope) throws Exception {
+        sendWithRoutingKey(envelope,
+                this.config.getExtraParams().getOrDefault("unicastName", "receiver-1").toString());
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        sendWithRoutingKey(payload, "multicast." + group, priority);
+    protected void doSendMulticast(MessageEnvelope envelope, String group) throws Exception {
+        sendWithRoutingKey(envelope, "multicast." + group);
     }
 
     @Override
-    public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        sendWithRoutingKey(payload, "broadcast", priority);
+    protected void doSendBroadcast(MessageEnvelope envelope) throws Exception {
+        sendWithRoutingKey(envelope, "broadcast");
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        sendWithRoutingKey(payload, "topic." + topic, priority);
+    protected void doSendTopic(MessageEnvelope envelope, String topic) throws Exception {
+        sendWithRoutingKey(envelope, "topic." + topic);
     }
 
-    private void sendWithRoutingKey(byte[] payload, String routingKey, int priority) {
+    private void sendWithRoutingKey(MessageEnvelope envelope, String routingKey) {
         if (this.publisher == null) {
             throw new IllegalStateException("El publisher no está inicializado, llama a start()");
         }
 
-        byte[] packet = this.wrap(payload, priority);
-        long seq = ByteBuffer.wrap(packet).getLong();
+        byte[] packet = envelope.pack();
+        long seq = envelope.seqId();
 
         Message msg = publisher.message(packet)
                 .toAddress().exchange(EXCHANGE_NAME).key(routingKey).message()
                 .durable(this.config.isPersistent())
-                .priority((byte) priority);
+                .priority((byte) envelope.priority());
 
         if (this.config.getDefaultTtlMs() != null) {
             msg.ttl(Duration.ofMillis(this.config.getDefaultTtlMs()));

@@ -17,6 +17,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
 
@@ -102,37 +103,37 @@ public class KafkaProducerImpl extends SenderStrategy {
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) throws Exception {
+    protected void doSendUnicast(MessageEnvelope envelope) throws Exception {
         Object rawUnicastName = (this.config.getExtraParams() != null)
                 ? this.config.getExtraParams().get(EXTRA_UNICAST_NAME)
                 : null;
         String unicastName = (rawUnicastName != null && !rawUnicastName.toString().isBlank())
                 ? rawUnicastName.toString().trim()
                 : DEFAULT_UNICAST_NAME;
-        this.sendToTopic(payload, UNICAST_TOPIC_PREFIX + unicastName, priority);
+        this.sendToTopic(envelope, UNICAST_TOPIC_PREFIX + unicastName);
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        this.sendToTopic(payload, MULTICAST_TOPIC_PREFIX + group, priority);
+    protected void doSendMulticast(MessageEnvelope envelope, String group) throws Exception {
+        this.sendToTopic(envelope, MULTICAST_TOPIC_PREFIX + group);
     }
 
     @Override
-    public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        this.sendToTopic(payload, BROADCAST_TOPIC, priority);
+    protected void doSendBroadcast(MessageEnvelope envelope) throws Exception {
+        this.sendToTopic(envelope, BROADCAST_TOPIC);
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        this.sendToTopic(payload, topic, priority);
+    protected void doSendTopic(MessageEnvelope envelope, String topic) throws Exception {
+        this.sendToTopic(envelope, topic);
 
     }
 
-    private void sendToTopic(byte[] payload, String topic, int priority) throws Exception {
+    private void sendToTopic(MessageEnvelope envelope, String topic) throws Exception {
         if (this.producer == null)
             throw new IllegalArgumentException("el producer no esta inicializado, llama a start() ");
 
-        byte[] packet = this.wrap(payload, priority);
+        byte[] packet = envelope.pack();
         final ProducerRecord<String, byte[]> record = new ProducerRecord<String, byte[]>(topic, packet);
         Integer ttlMs = this.config.getDefaultTtlMs();
         if (ttlMs != null && ttlMs > 0) {

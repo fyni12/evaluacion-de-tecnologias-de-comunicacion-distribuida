@@ -5,8 +5,8 @@ import logging
 from communications.Strategies import (
     Capability,
     EndpointConfig,
+    MessageEnvelope,
     SenderStrategy,
-    TransmissionMode,
     Reliability
 )
 
@@ -112,32 +112,29 @@ class KafkaProducer(SenderStrategy):
             )
 
 
-    def send_unicast(self, payload: bytes, priority: int = 0) -> None:
+    def _do_send_unicast(self, envelope: MessageEnvelope) -> None:
         raw_name = self.config.extra_params.get("unicastName") if self.config.extra_params else None
         unicast_name = (
             str(raw_name).strip()
             if raw_name is not None and str(raw_name).strip()
             else self._DEFAULT_UNICAST_NAME
         )
-        self._send_to_topic(payload=payload, topic=self._unicastTopic + unicast_name, priority=priority)
-    
-    def send_multicast(self, payload, group, priority = 0):
-                self._send_to_topic(payload=payload, topic=self._multicastTopic+group, priority=priority)
+        self._send_to_topic(envelope=envelope, topic=self._unicastTopic + unicast_name)
 
-    def send_broadcast(self, payload, priority = 0):
-        self._send_to_topic(payload=payload, topic=self._broadcastTopic, priority=priority)
+    def _do_send_multicast(self, envelope: MessageEnvelope, group: str) -> None:
+        self._send_to_topic(envelope=envelope, topic=self._multicastTopic + group)
 
+    def _do_send_broadcast(self, envelope: MessageEnvelope) -> None:
+        self._send_to_topic(envelope=envelope, topic=self._broadcastTopic)
 
-    
-    def send_topic(self, payload: bytes, topic: str, priority: int = 0) -> None:
-        self._send_to_topic(payload=payload, topic=topic, priority=priority)
-            
+    def _do_send_topic(self, envelope: MessageEnvelope, topic: str) -> None:
+        self._send_to_topic(envelope=envelope, topic=topic)
 
-    def _send_to_topic(self, payload: bytes, topic: str, priority: int = 0):
+    def _send_to_topic(self, envelope: MessageEnvelope, topic: str) -> None:
         if self.producer is None:
             raise RuntimeError("El productor no está iniciado. Llama a start() primero.")
-        
-        packet = self._wrap(payload=payload, priority=priority)
+
+        packet = envelope.pack()
 
         headers = None
         if self.config.default_ttl_ms is not None and self.config.default_ttl_ms > 0:
