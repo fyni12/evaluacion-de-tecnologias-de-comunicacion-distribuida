@@ -28,6 +28,7 @@ import org.omg.dds.topic.Topic;
 import es.unileon.tfg.communications.dds.VarPackage;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
 
@@ -298,39 +299,39 @@ public class CycloneDDSPublisher extends SenderStrategy {
 
     }
 
-    private void sendMsg(String dest, byte[] payload, int priority) throws Exception {
-        byte[] wrapped = wrap(payload, priority);
+    private void sendMsg(String dest, MessageEnvelope envelope) throws Exception {
+        byte[] wrapped = envelope.pack();
         VarPackage msg = new VarPackage();
         msg.get_data().add(wrapped);
         getDataWriter(dest).write(msg);
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) throws Exception {
+    protected void doSendUnicast(MessageEnvelope envelope) throws Exception {
         Object unicastParam = (this.config != null && this.config.getExtraParams() != null)
                 ? this.config.getExtraParams().get("unicastName")
                 : null;
         String target = (unicastParam != null && !unicastParam.toString().isBlank())
                 ? unicastParam.toString()
                 : "receiver-1";
-        this.sendMsg(target, payload, priority);
+        this.sendMsg(target, envelope);
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        this.sendMsg(String.format("multicast.%s", group), payload, priority);
-
-    }
-
-    @Override
-    public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        this.sendMsg("broadcast", payload, priority);
+    protected void doSendMulticast(MessageEnvelope envelope, String group) throws Exception {
+        this.sendMsg(String.format("multicast.%s", group), envelope);
 
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        this.sendMsg(topic, payload, priority);
+    protected void doSendBroadcast(MessageEnvelope envelope) throws Exception {
+        this.sendMsg("broadcast", envelope);
+
+    }
+
+    @Override
+    protected void doSendTopic(MessageEnvelope envelope, String topic) throws Exception {
+        this.sendMsg(topic, envelope);
     }
 
     @Override

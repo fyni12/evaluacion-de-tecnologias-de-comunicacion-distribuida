@@ -10,15 +10,30 @@ import org.apache.logging.log4j.Logger;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
+import es.unileon.tfg.dataCollector.observables.MessageObservable;
 
 public abstract class SenderStrategy implements AutoCloseable {
     protected final Logger LOGGER;
     protected final EndpointConfig config;
     private final AtomicLong seqCounter = new AtomicLong(0);
+    private volatile MessageObservable messageObservable;
 
     public SenderStrategy(EndpointConfig config) {
+        this(config, null);
+    }
+
+    public SenderStrategy(EndpointConfig config, MessageObservable messageObservable) {
         this.config = config;
         this.LOGGER = LogManager.getLogger(getClass());
+        this.messageObservable = messageObservable;
+    }
+
+    public MessageObservable getMessageObservable() {
+        return this.messageObservable;
+    }
+
+    public void setMessageObservable(MessageObservable messageObservable) {
+        this.messageObservable = messageObservable;
     }
 
     public abstract Set<Capability> getCapabilities();
@@ -35,44 +50,79 @@ public abstract class SenderStrategy implements AutoCloseable {
 
     protected abstract void doStart() throws Exception;
 
-    protected byte[] wrap(byte[] payload, int priority) {
+    protected MessageEnvelope createEnvelope(byte[] payload, int priority) {
         long seq = seqCounter.incrementAndGet();
         long nowNs = getEpochNanos();
-        return new MessageEnvelope(seq, nowNs, priority, payload).pack();
+        return new MessageEnvelope(seq, nowNs, priority, payload);
+    }
+
+    protected byte[] wrap(byte[] payload, int priority) {
+        return createEnvelope(payload, priority).pack();
     }
 
     protected byte[] wrap(byte[] payload) {
         return wrap(payload, 0);
     }
 
-    private static long getEpochNanos() {
-        Instant now = Instant.now();
-        return now.getEpochSecond() * 1_000_000_000L + now.getNano();
+    protected void recordSent(MessageEnvelope envelope) {
+        MessageObservable observable = this.messageObservable;
+        if (observable != null) {
+            observable.recordSent(envelope);
+        }
     }
 
-    public abstract void sendUnicast(byte[] payload, int priority) throws Exception;
+    private static long getEpochNanos() {
+        Instant now = Instant.now();
+        return Math.addExact(Math.multiplyExact(now.getEpochSecond(), 1_000_000_000L), now.getNano());
+    }
 
-    public void sendUnicast(byte[] payload) throws Exception {
+    public final void sendUnicast(byte[] payload, int priority) throws Exception {
+        MessageEnvelope envelope = createEnvelope(payload, priority);
+        doSendUnicast(envelope);
+        recordSent(envelope);
+    }
+
+    public final void sendUnicast(byte[] payload) throws Exception {
         sendUnicast(payload, 0);
     }
 
-    public abstract void sendMulticast(byte[] payload, String group, int priority) throws Exception;
+    protected abstract void doSendUnicast(MessageEnvelope envelope) throws Exception;
 
-    public void sendMulticast(byte[] payload, String group) throws Exception {
+    public final void sendMulticast(byte[] payload, String group, int priority) throws Exception {
+        MessageEnvelope envelope = createEnvelope(payload, priority);
+        doSendMulticast(envelope, group);
+        recordSent(envelope);
+    }
+
+    public final void sendMulticast(byte[] payload, String group) throws Exception {
         sendMulticast(payload, group, 0);
     }
 
-    public abstract void sendBroadcast(byte[] payload, int priority) throws Exception;
+    protected abstract void doSendMulticast(MessageEnvelope envelope, String group) throws Exception;
 
-    public void sendBroadcast(byte[] payload) throws Exception {
+    public final void sendBroadcast(byte[] payload, int priority) throws Exception {
+        MessageEnvelope envelope = createEnvelope(payload, priority);
+        doSendBroadcast(envelope);
+        recordSent(envelope);
+    }
+
+    public final void sendBroadcast(byte[] payload) throws Exception {
         sendBroadcast(payload, 0);
     }
 
-    public abstract void sendTopic(byte[] payload, String topic, int priority) throws Exception;
+    protected abstract void doSendBroadcast(MessageEnvelope envelope) throws Exception;
 
-    public void sendTopic(byte[] payload, String topic) throws Exception {
+    public final void sendTopic(byte[] payload, String topic, int priority) throws Exception {
+        MessageEnvelope envelope = createEnvelope(payload, priority);
+        doSendTopic(envelope, topic);
+        recordSent(envelope);
+    }
+
+    public final void sendTopic(byte[] payload, String topic) throws Exception {
         sendTopic(payload, topic, 0);
     }
+
+    protected abstract void doSendTopic(MessageEnvelope envelope, String topic) throws Exception;
 
     public abstract void flush(double timeoutSeconds) throws Exception;
 

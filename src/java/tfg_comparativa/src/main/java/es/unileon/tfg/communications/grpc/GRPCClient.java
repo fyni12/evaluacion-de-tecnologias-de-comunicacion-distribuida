@@ -17,6 +17,7 @@ import es.unileon.tfg.communications.grpc.Test.VarPackage;
 import es.unileon.tfg.communications.grpc.Test.VarPackageEnvelope;
 import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
+import es.unileon.tfg.communications.strategies.dataObject.MessageEnvelope;
 import es.unileon.tfg.communications.strategies.enums.Capability;
 import io.grpc.ChannelCredentials;
 import io.grpc.ConnectivityState;
@@ -165,13 +166,13 @@ public class GRPCClient extends SenderStrategy {
         });
     }
 
-    private void sendEnvelope(byte[] payload, String topic, int priority) throws Exception {
+    private void sendEnvelope(byte[] payload, String topic) throws Exception {
         if (asyncStub == null) {
             throw new IllegalStateException("GRPCClient no está iniciado");
         }
-        byte[] packed = wrap(payload, priority);
+        
         VarPackage packet = VarPackage.newBuilder()
-                .setData(ByteString.copyFrom(packed))
+                .setData(ByteString.copyFrom(payload))
                 .build();
 
         VarPackageEnvelope envelope = VarPackageEnvelope.newBuilder()
@@ -200,25 +201,25 @@ public class GRPCClient extends SenderStrategy {
     }
 
     @Override
-    public void sendUnicast(byte[] payload, int priority) throws Exception {
+    protected  void doSendUnicast(MessageEnvelope envelope) throws Exception {
         String unicastName = config.getExtraParams()
                 .getOrDefault("unicastName", "receiver-1").toString();
-        sendEnvelope(payload, unicastName, priority);
+        sendEnvelope(envelope.pack(), unicastName);
     }
 
     @Override
-    public void sendMulticast(byte[] payload, String group, int priority) throws Exception {
-        sendEnvelope(payload, "multicast." + group, priority);
+    protected  void doSendMulticast(MessageEnvelope envelope, String group) throws Exception {
+        sendEnvelope(envelope.pack(), "multicast." + group);
     }
 
     @Override
-    public void sendBroadcast(byte[] payload, int priority) throws Exception {
-        sendEnvelope(payload, BROADCAST_DIRECTION, priority);
+    protected  void doSendBroadcast(MessageEnvelope envelope) throws Exception {
+        sendEnvelope(envelope.pack(), BROADCAST_DIRECTION);
     }
 
     @Override
-    public void sendTopic(byte[] payload, String topic, int priority) throws Exception {
-        sendEnvelope(payload, "topic." + topic, priority);
+    protected  void doSendTopic(MessageEnvelope envelope, String topic) throws Exception {
+        sendEnvelope(envelope.pack(), "topic." + topic);
     }
 
     @Override
