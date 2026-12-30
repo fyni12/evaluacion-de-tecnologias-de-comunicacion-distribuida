@@ -5,7 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
@@ -16,6 +18,12 @@ import es.unileon.tfg.communications.strategies.SenderStrategy;
 import es.unileon.tfg.communications.strategies.dataObject.EndpointConfig;
 import es.unileon.tfg.communications.strategies.enums.Reliability;
 import es.unileon.tfg.communications.strategies.enums.Topology;
+import es.unileon.tfg.dataCollector.DataCollector;
+import es.unileon.tfg.dataCollector.observables.CpuObservable;
+import es.unileon.tfg.dataCollector.observables.MessageObservable;
+import es.unileon.tfg.dataCollector.observables.NetworkObservable;
+import es.unileon.tfg.dataCollector.observables.RamObservable;
+import es.unileon.tfg.dataCollector.observables.StartTimeObservable;
 import es.unileon.tfg.helpers.Broker;
 import es.unileon.tfg.helpers.EndpointConfigBuilder;
 import es.unileon.tfg.helpers.StrategyFactory;
@@ -55,9 +63,17 @@ public class App {
         String keyPath = env("KEY_PATH", null);
         String caPath = env("CA_PATH", null);
         String authToken = env("AUTH_TOKEN", null);
-
-        String metrics = env("METRICS", "");             // comma-separated
         String extraParamsJson = env("EXTRA_PARAMS", "{}");
+
+        int poolingRate = Integer.parseInt(env("POOLING_RATE", "1"));
+        long pollingIntervalMs = TimeUnit.SECONDS.toMillis(Math.max(1, poolingRate));
+
+        String influxHost = env("INFLUXDB_HOST", "localhost");
+        int influxPort = Integer.parseInt(env("INFLUXDB_PORT", "8086"));
+        String influxDatabase = env("INFLUXDB_DATABASE", "metrics");
+        String influxToken = env("INFLUXDB_TOKEN", null);
+
+        String equipment = nodeName != null ? nodeName : (technology != null ? technology + "-" + role : host);
 
         EndpointConfigBuilder builder = new EndpointConfigBuilder()
                 .host(host)
@@ -74,23 +90,62 @@ public class App {
         }
         EndpointConfig config = builder.build();
 
-        switch (role.toLowerCase(Locale.ROOT)) {
-            case "sender":
-                byte[] payload = createPayload(messageType, messageSizeBytes, messageText, messagePath);
-                try (SenderStrategy sender = StrategyFactory.createSender(technology, config)) {
-                    sendMessages(sender, payload, topology, target, priority, messageCount, duration, rate);
-                }
-                break;
-            case "receiver":
-                ReceiverStrategy receiver = StrategyFactory.createReceiver(technology, config,
-                        envelope -> logger.debug("Received seq={}", envelope.seqId())); // TODO: Collect receive metrics.
-                break;
-            case "broker":
-                Broker broker = StrategyFactory.createBroker(technology, config);
-                break;
-            default:
-                throw new IllegalArgumentException("ROLE must be sender, receiver or broker: " + role);
+        try (DataCollector collector = createCollector(influxHost, influxPort, influxToken, influxDatabase);
+                CpuObservable cpuObservable = new CpuObservable(equipment, CpuObservable.DEFAULT_MEASUREMENT, pollingIntervalMs);
+                RamObservable ramObservable = new RamObservable(equipment, RamObservable.DEFAULT_MEASUREMENT, pollingIntervalMs);
+                NetworkObservable networkObservable = new NetworkObservable(
+                        equipment, NetworkObservable.DEFAULT_MEASUREMENT, pollingIntervalMs, null, Map.of())) {
+            MessageObservable messageObservable = new MessageObservable(equipment);
+            StartTimeObservable startTimeObservable = new StartTimeObservable(equipment);
+
+            cpuObservable.addObserver(collector);
+            ramObservable.addObserver(collector);
+            networkObservable.addObserver(collector);
+            messageObservable.addObserver(collector);
+            startTimeObservable.addObserver(collector);
+
+            cpuObservable.start();
+            ramObservable.start();
+            networkObservable.start();
+            startTimeObservable.recordStart();
+
+            switch (role.toLowerCase(Locale.ROOT)) {
+                case "sender":
+                    byte[] payload = createPayload(messageType, messageSizeBytes, messageText, messagePath);
+                    try (SenderStrategy sender = StrategyFactory.createSender(technology, config)) {
+                        sender.setMessageObservable(messageObservable);
+                        sendMessages(sender, payload, topology, target, priority, messageCount, duration, rate,
+                                startTimeObservable);
+                    }
+                    break;
+                case "receiver":
+                    try (ReceiverStrategy receiver = StrategyFactory.createReceiver(technology, config,
+                            envelope -> logger.debug("Received seq={}", envelope.seqId()))) {
+                        receiver.setMessageObservable(messageObservable);
+                        String topicOrGroup = topology == Topology.BROADCAST ? null : target;
+                        receiver.start(topology, topicOrGroup);
+                        logger.info("Receiver started (topology={}, target={})", topology, topicOrGroup);
+                        new CountDownLatch(1).await();
+                    }
+                    break;
+                case "broker":
+                    try (Broker broker = StrategyFactory.createBroker(technology, config)) {
+                        broker.start();
+                        logger.info("Broker started ({}:{})", host, port);
+                        new CountDownLatch(1).await();
+                    }
+                    break;
+                default:
+                    throw new IllegalArgumentException("ROLE must be sender, receiver or broker: " + role);
+            }
         }
+    }
+
+    private static DataCollector createCollector(String host, int port, String token, String database) {
+        if (token != null) {
+            return new DataCollector(String.format("http://%s:%d", host, port), token.toCharArray(), database);
+        }
+        return new DataCollector(host, port, database);
     }
 
     static byte[] createPayload(String type, long sizeBytes, String text, String path) throws Exception {
@@ -120,7 +175,8 @@ public class App {
     }
 
     static void sendMessages(SenderStrategy sender, byte[] payload, Topology topology, String target,
-            int priority, long messageCount, Duration duration, int rate) throws Exception {
+            int priority, long messageCount, Duration duration, int rate,
+            StartTimeObservable startTimeObservable) throws Exception {
         if (rate < 0 || (duration == null && messageCount < 0)
                 || (duration != null && (duration.isNegative() || duration.isZero()))) {
             throw new IllegalArgumentException("RATE and MSG_COUNT must be non-negative; DURATION must be positive");
@@ -129,7 +185,9 @@ public class App {
         long intervalNs = rate == 0 ? 0 : TimeUnit.SECONDS.toNanos(1) / rate;
 
         double startTimeMs = sender.start();
-        // TODO: Store startTimeMs as the connection_time metric.
+        if (startTimeObservable != null) {
+            startTimeObservable.recordStartTimeMs(startTimeMs);
+        }
         logger.debug("Sender started in {} ms", startTimeMs);
 
         long startedAt = System.nanoTime();

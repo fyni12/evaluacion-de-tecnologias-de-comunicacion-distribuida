@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 from typing import Optional
 
@@ -11,6 +12,14 @@ if _CYCLONEDDS_PKG_DIR not in sys.path:
     sys.path.insert(0, _CYCLONEDDS_PKG_DIR)
 
 from communications.Strategies import Reliability, SenderStrategy, Topology
+from dataCollector import DataCollector
+from dataCollector.observables import (
+    CpuObservable,
+    MessageObservable,
+    NetworkObservable,
+    RamObservable,
+    StartTimeObservable,
+)
 from helpers.endpoint_config_builder import EndpointConfigBuilder
 from helpers.strategy_factory import StrategyFactory
 
@@ -62,10 +71,17 @@ def main() -> None:
     ca_path = env("CA_PATH", None)
     auth_token = env("AUTH_TOKEN", None)
 
-    metrics = env("METRICS", "") or ""  # comma-separated
     extra_params_json = env("EXTRA_PARAMS", "{}") or "{}"
 
-    _ = (node_name, metrics)
+    pooling_rate = int(env("POOLING_RATE", "1") or "1")
+    polling_interval_ms = max(1, pooling_rate) * 1000
+
+    influx_host = env("INFLUXDB_HOST", "localhost") or "localhost"
+    influx_port = int(env("INFLUXDB_PORT", "8086") or "8086")
+    influx_database = env("INFLUXDB_DATABASE", "metrics") or "metrics"
+    influx_token = env("INFLUXDB_TOKEN", None)
+
+    equipment = node_name or (f"{technology}-{role}" if technology else host)
 
     builder = (
         EndpointConfigBuilder()
@@ -82,30 +98,75 @@ def main() -> None:
         builder.unicast_name(target)
     config = builder.build()
 
-    match role.lower():
-        case "sender":
-            payload = create_payload(message_type, message_size_bytes, message_text, message_path)
-            with StrategyFactory.create_sender(technology, config) as sender:
-                send_messages(
-                    sender=sender,
-                    payload=payload,
-                    topology=topology,
-                    target=target,
-                    priority=priority,
-                    message_count=message_count,
-                    duration_seconds=duration,
-                    rate=rate,
-                )
-        case "receiver":
-            _receiver = StrategyFactory.create_receiver(
-                technology,
-                config,
-                lambda envelope: logger.debug("Received seq=%d", envelope.seq_id),  # TODO: Collect receive metrics.
-            )
-        case "broker":
-            _broker = StrategyFactory.create_broker(technology, config)
-        case _:
-            raise ValueError(f"ROLE must be sender, receiver or broker: {role}")
+    with (
+        create_collector(influx_host, influx_port, influx_token, influx_database) as collector,
+        CpuObservable(equipment, CpuObservable.DEFAULT_MEASUREMENT, polling_interval_ms) as cpu_observable,
+        RamObservable(equipment, RamObservable.DEFAULT_MEASUREMENT, polling_interval_ms) as ram_observable,
+        NetworkObservable(
+            equipment,
+            NetworkObservable.DEFAULT_MEASUREMENT,
+            polling_interval_ms,
+        ) as network_observable,
+    ):
+        message_observable = MessageObservable(equipment)
+        start_time_observable = StartTimeObservable(equipment)
+
+        cpu_observable.add_observer(collector)
+        ram_observable.add_observer(collector)
+        network_observable.add_observer(collector)
+        message_observable.add_observer(collector)
+        start_time_observable.add_observer(collector)
+
+        cpu_observable.start()
+        ram_observable.start()
+        network_observable.start()
+        start_time_observable.record_start()
+
+        match role.lower():
+            case "sender":
+                payload = create_payload(message_type, message_size_bytes, message_text, message_path)
+                with StrategyFactory.create_sender(technology, config) as sender:
+                    sender.set_message_observable(message_observable)
+                    send_messages(
+                        sender=sender,
+                        payload=payload,
+                        topology=topology,
+                        target=target,
+                        priority=priority,
+                        message_count=message_count,
+                        duration_seconds=duration,
+                        rate=rate,
+                        start_time_observable=start_time_observable,
+                    )
+            case "receiver":
+                with StrategyFactory.create_receiver(
+                    technology,
+                    config,
+                    lambda envelope: logger.debug("Received seq=%d", envelope.seq_id),
+                ) as receiver:
+                    receiver.set_message_observable(message_observable)
+                    topic_or_group = None if topology == Topology.BROADCAST else target
+                    receiver.start(topology, topic_or_group)
+                    logger.info("Receiver started (topology=%s, target=%s)", topology, topic_or_group)
+                    threading.Event().wait()
+            case "broker":
+                with StrategyFactory.create_broker(technology, config) as broker:
+                    broker.start()
+                    logger.info("Broker started (%s:%d)", host, port)
+                    threading.Event().wait()
+            case _:
+                raise ValueError(f"ROLE must be sender, receiver or broker: {role}")
+
+
+def create_collector(
+    host: str,
+    port: int,
+    token: Optional[str],
+    database: str,
+) -> DataCollector:
+    if token is not None:
+        return DataCollector(address=f"http://{host}:{port}", token=token, database=database)
+    return DataCollector(host=host, port=port, database=database)
 
 
 def create_payload(
@@ -140,6 +201,7 @@ def send_messages(
     message_count: int,
     duration_seconds: Optional[float],
     rate: int,
+    start_time_observable: Optional[StartTimeObservable] = None,
 ) -> None:
     if (
         rate < 0
@@ -152,7 +214,8 @@ def send_messages(
     interval_ns = 0 if rate == 0 else 1_000_000_000 // rate
 
     start_time_ms = sender.start()
-    # TODO: Store start_time_ms as the connection_time metric.
+    if start_time_observable is not None:
+        start_time_observable.record_start_time_ms(start_time_ms)
     logger.debug("Sender started in %.3f ms", start_time_ms)
 
     started_at = time.perf_counter_ns()

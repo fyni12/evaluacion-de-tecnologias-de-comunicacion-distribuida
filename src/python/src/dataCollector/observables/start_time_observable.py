@@ -37,3 +37,14 @@ class StartTimeObservable(AbstractObservable):
             timestamp_ns=ts_ns,
         )
         self._notify_observers(record)
+
+    def record_start_time_ms(
+        self,
+        start_time_ms: float,
+        additional_tags: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        fields = {
+            "start_time_ms": start_time_ms,
+        }
+        record = self._format_line_protocol(additional_tags, fields)
+        self._notify_observers(record)

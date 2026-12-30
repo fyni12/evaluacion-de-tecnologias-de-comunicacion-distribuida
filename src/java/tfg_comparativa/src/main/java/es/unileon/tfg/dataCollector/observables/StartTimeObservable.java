@@ -50,4 +50,16 @@ public class StartTimeObservable extends AbstractObservable {
         String record = formatLineProtocol(additionalTags, fields, startTimeNs);
         notifyObservers(record);
     }
+
+    public void recordStartTimeMs(double startTimeMs) {
+        recordStartTimeMs(startTimeMs, null);
+    }
+
+    public void recordStartTimeMs(double startTimeMs, Map<String, String> additionalTags) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("start_time_ms", startTimeMs);
+
+        String record = formatLineProtocol(additionalTags, fields);
+        notifyObservers(record);
+    }
 }

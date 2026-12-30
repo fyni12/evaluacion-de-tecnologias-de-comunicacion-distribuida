@@ -11,7 +11,6 @@ nodes:                        # containers started in Docker Swarm
     role: sender              # ROLE: sender | receiver | broker
     language: java            # LANGUAGE: java | python
     host: node-a              # swarm machine
-    replicas: 1
   - name: receiver
     role: receiver
     language: python
@@ -57,7 +56,7 @@ security:
   ca_path: /run/secrets/ca.crt         # CA_PATH
   auth_token: null                     # AUTH_TOKEN: gRPC and FastAPI only, e.g. ${env:TFG_AUTH_TOKEN}
 
-metrics:                      # METRICS
+metrics:                     # METRICS
   - latency                   # mean, p50, p95, p99 (needs synchronized clocks across machines)
   - throughput
   - loss                      # also duplicates and out-of-order
@@ -66,6 +65,12 @@ metrics:                      # METRICS
   - memory
   - network_bytes
   - connection_time
+pooling_rate: 1               # POOLING_RATE: polling rate measured in seconds
+influxdb:
+  port: 8086                  # INFLUXDB_PORT
+  address: localhost          # INFLUXDB_HOST
+  database_name: metrics      # INFLUXDB_DATABASE
+  token: null                 # INFLUXDB_TOKEN: e.g. ${env:TFG_INFLUXDB_TOKEN}
 
 # Optional. Only the block matching the launched technology is applied.
 # extraParams is passed as is to EndpointConfig (EXTRA_PARAMS, as JSON).
