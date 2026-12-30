@@ -76,22 +76,30 @@ public class FastApiSender extends SenderStrategy {
             configureTls(builder);
         }
         OkHttpClient newClient = builder.build();
+        HttpUrl url = new HttpUrl.Builder()
+                .scheme(config.isUseEncryption() ? "https" : "http")
+                .host(config.getHost())
+                .port(config.getPort())
+                .addPathSegment("openapi.json")
+                .build();
+        Request request = new Request.Builder().url(url).get().build();
+
+        // Same policy as the Python sender: retry transport errors indefinitely, fail on HTTP errors.
         boolean connected = false;
         try {
-            HttpUrl url = new HttpUrl.Builder()
-                    .scheme(config.isUseEncryption() ? "https" : "http")
-                    .host(config.getHost())
-                    .port(config.getPort())
-                    .addPathSegment("openapi.json")
-                    .build();
-            Request request = new Request.Builder().url(url).get().build();
-            try (Response response = newClient.newCall(request).execute()) {
-                if (!response.isSuccessful()) {
-                    throw new IOException("Error HTTP al conectar con FastAPI: " + response.code());
+            while (!connected) {
+                try (Response response = newClient.newCall(request).execute()) {
+                    if (!response.isSuccessful()) {
+                        throw new IllegalStateException("Error HTTP al conectar con FastAPI: " + response.code());
+                    }
+                    connected = true;
+                } catch (IOException e) {
+                    LOGGER.warn("Could not connect to FastAPI ({}); retrying in {} seconds",
+                            e.getMessage(), RETRY_INTERVAL_SECONDS);
+                    Thread.sleep(TimeUnit.SECONDS.toMillis(RETRY_INTERVAL_SECONDS));
                 }
             }
             this.client = newClient;
-            connected = true;
         } finally {
             if (!connected) {
                 shutdownClient(newClient);
